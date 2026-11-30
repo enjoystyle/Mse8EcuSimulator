@@ -25,6 +25,9 @@ public sealed class AutoTuneAnalyzer
 
     public bool IsEnabled { get; set; } = true;
     public int TotalValidSamples { get; private set; }
+    public bool UseExternalAfrMode { get; set; } = false;
+    public string ExternalAfrChannelName { get; set; } = "AFR_NTK_415";
+    public double TargetAfr { get; set; } = 14.7;
 
     public AutoTuneAnalyzer()
     {
@@ -82,6 +85,45 @@ public sealed class AutoTuneAnalyzer
         lock (_lock)
         {
             _trimSumPct[rIdx, cIdx] += trimPct;
+            _sampleCounts[rIdx, cIdx]++;
+            TotalValidSamples++;
+        }
+    }
+
+    /// <summary>
+    /// 支援雙模式自動基礎油量誤差統計：
+    /// 1) 閉環模式：統計 ECU 內部 fr_w 修正量；
+    /// 2) 外部寬域 AFR 模式 (ES415)：比對外部實測 AFR 與 TargetAfr 的偏差百分比。
+    /// </summary>
+    public void RecordSampleWithExternalAfr(EcuState s, double? externalAfrValue)
+    {
+        if (!IsEnabled) return;
+
+        if (!UseExternalAfrMode)
+        {
+            RecordSample(s);
+            return;
+        }
+
+        if (!externalAfrValue.HasValue || externalAfrValue.Value < 8.0 || externalAfrValue.Value > 22.0)
+            return;
+        if (s.B_sa || s.nmot_w < 1000.0)
+            return;
+
+        if (!_hasPrev) { _prevRpm = s.nmot_w; _prevLoad = s.rl_w; _hasPrev = true; return; }
+        double dRpm = Math.Abs(s.nmot_w - _prevRpm);
+        double dLoad = Math.Abs(s.rl_w - _prevLoad);
+        _prevRpm = s.nmot_w;
+        _prevLoad = s.rl_w;
+        if (dRpm > 40.0 || dLoad > 1.5) return;
+
+        int rIdx = FindNearestBin(LoadBins, s.rl_w);
+        int cIdx = FindNearestBin(RpmBins, s.nmot_w);
+        double errPct = ((externalAfrValue.Value / Math.Max(10.0, TargetAfr)) - 1.0) * 100.0;
+
+        lock (_lock)
+        {
+            _trimSumPct[rIdx, cIdx] += errPct;
             _sampleCounts[rIdx, cIdx]++;
             TotalValidSamples++;
         }

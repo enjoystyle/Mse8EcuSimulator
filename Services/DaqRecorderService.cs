@@ -15,21 +15,31 @@ namespace Mse8EcuSimulator.Services;
 public sealed partial class DaqChannelItem : ObservableObject
 {
     public string Name { get; }
-    public string Description { get; }
     public string Unit { get; }
     public string ColorHex { get; }
     public Func<EcuState, double> Getter { get; }
+    public bool IsCustomAdded { get; set; } = false;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayLabel))]
+    [NotifyPropertyChangedFor(nameof(FullDisplayLabel))]
+    private string _description;
 
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private double _currentValue;
     [ObservableProperty] private double _minValue = double.NaN;
     [ObservableProperty] private double _maxValue = double.NaN;
     [ObservableProperty] private string _linkStatus = "模擬";
+    [ObservableProperty] private int _axisGroupIndex = 0; // 0=自動獨立軸, 1=左軸1, 2=右軸1, 3=左軸2, 4=右軸2
+    [ObservableProperty] private string _yMinText = string.Empty; // 留空 = AutoScale
+    [ObservableProperty] private string _yMaxText = string.Empty;
 
     public string MinText => double.IsNaN(MinValue) ? "-" : MinValue.ToString("G5");
     public string MaxText => double.IsNaN(MaxValue) ? "-" : MaxValue.ToString("G5");
 
+    public string DeviceName { get; set; } = "ECU";
     public string DisplayLabel => $"{Name} ({Description}) [{Unit}]";
+    public string FullDisplayLabel => Name == "__NONE__" ? "（不使用）" : $"[{DeviceName}] {Name} - {Description} ({Unit})";
 
     public void UpdateLiveSample(double val, string status)
     {
@@ -137,10 +147,24 @@ public sealed class DaqRecorderService
         lock (_lock)
         {
             _timeLog.Add(state.SimTimeSeconds);
+            int targetIdx = _timeLog.Count - 1;
+
             foreach (var ch in Channels)
             {
-                double v = ch.Getter(state);
-                _channelLogs[ch.Name].Add(v);
+                // 只錄製使用者勾選的通道，避免上萬個未監控變數耗盡 32-bit 記憶體
+                if (!ch.IsSelected) continue;
+
+                if (!_channelLogs.TryGetValue(ch.Name, out var list))
+                {
+                    list = new List<double>(Math.Max(256, targetIdx + 1));
+                    for (int i = 0; i < targetIdx; i++) list.Add(double.NaN);
+                    _channelLogs[ch.Name] = list;
+                }
+
+                while (list.Count < targetIdx)
+                    list.Add(double.NaN);
+
+                list.Add(ch.Getter(state));
             }
         }
     }
@@ -152,6 +176,48 @@ public sealed class DaqRecorderService
             _timeLog.Clear();
             foreach (var list in _channelLogs.Values)
                 list.Clear();
+        }
+    }
+
+    public DaqChannelItem RegisterOrUpdateDynamicChannel(
+        string name, string deviceName, string unit = "-", string description = "INCA 量測通道")
+    {
+        var existing = Channels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.DeviceName = deviceName;
+            return existing;
+        }
+
+        string[] palette = { "#0284C7", "#059669", "#D97706", "#DC2626", "#7C3AED", "#DB2777", "#0D9488", "#4F46E5" };
+        string color = palette[Channels.Count % palette.Length];
+
+        DaqChannelItem? created = null;
+        created = new DaqChannelItem(name, description, unit, color, _ => created!.CurrentValue, defaultSelected: false)
+        {
+            DeviceName = deviceName,
+            LinkStatus = "✔ 線上",
+            IsCustomAdded = true
+        };
+
+        lock (_lock)
+        {
+            Channels.Add(created);
+        }
+        return created;
+    }
+
+    public void RemoveChannel(string name)
+    {
+        lock (_lock)
+        {
+            var item = Channels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (item != null)
+                Channels.Remove(item);
+
+            var key = _channelLogs.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+            if (key != null)
+                _channelLogs.Remove(key);
         }
     }
 
@@ -199,10 +265,10 @@ public sealed class DaqRecorderService
     {
         List<DaqChannelItem> exportChannels = selectedChannelsOnly
             ? Channels.Where(c => c.IsSelected).ToList()
-            : Channels.ToList();
+            : Channels.Where(c => _channelLogs.ContainsKey(c.Name)).ToList();
 
         if (exportChannels.Count == 0)
-            exportChannels = Channels.ToList();
+            exportChannels = Channels.Where(c => _channelLogs.ContainsKey(c.Name)).ToList();
 
         var sb = new StringBuilder(1024 * 256);
         sb.Append("Time_s");
@@ -219,8 +285,9 @@ public sealed class DaqRecorderService
                 sb.Append(_timeLog[i].ToString("F3", CultureInfo.InvariantCulture));
                 foreach (var ch in exportChannels)
                 {
-                    double v = _channelLogs[ch.Name][i];
-                    sb.Append(',').Append(v.ToString("G6", CultureInfo.InvariantCulture));
+                    sb.Append(',');
+                    if (_channelLogs.TryGetValue(ch.Name, out var list) && i < list.Count && !double.IsNaN(list[i]))
+                        sb.Append(list[i].ToString("G6", CultureInfo.InvariantCulture));
                 }
                 sb.AppendLine();
             }

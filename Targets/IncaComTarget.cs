@@ -9,6 +9,8 @@ using Mse8EcuSimulator.Parsers;
 
 namespace Mse8EcuSimulator.Targets;
 
+public sealed record DiscoveredMeasureInfo(string Name, string DeviceName, string Unit);
+
 public readonly record struct CalibrationLimitsInfo(
     double HardMin,
     double HardMax,
@@ -640,11 +642,152 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     }
 
     /// <summary>
-    /// 單次輪詢所有 Watch 變數並同步更新 EcuState，避免重複跨行程 COM 呼叫造成 UI 阻塞。
+    /// 針對單一變數名稱向 INCA 查詢是否存在（支援 XCP / ES650 / ES410 / ES415 / CalcDev），避免全量掃描導致 x86 OOM。
+    /// </summary>
+    public bool TryValidateMeasureChannel(string name, out string resolvedName, out string deviceName, out string unit)
+    {
+        resolvedName = name.Trim();
+        deviceName = "INCA";
+        unit = "-";
+        if (!IsConnected || _experiment == null || string.IsNullOrWhiteSpace(resolvedName))
+            return false;
+
+        string[] candidates = new[]
+        {
+            resolvedName,
+            resolvedName.ToLowerInvariant(),
+            resolvedName.ToUpperInvariant()
+        }.Distinct().ToArray();
+
+        object? elemObj = null;
+        object? devObj = null;
+        try
+        {
+            // 1. 直接從 Experiment 頂層尋找
+            foreach (string cand in candidates)
+            {
+                try { elemObj = _experiment.GetMeasureElement(cand); } catch { }
+                if (elemObj != null)
+                {
+                    resolvedName = cand;
+                    break;
+                }
+            }
+
+            // 2. 若找不到，逐一掃描所有裝置 (XCP:1, CalcDev, ES650, ES415)
+            if (elemObj == null)
+            {
+                dynamic? devices = _experiment.GetAllDevices();
+                if (devices is Array devArr)
+                {
+                    foreach (dynamic dev in devArr)
+                    {
+                        string dName = "";
+                        try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+
+                        foreach (string cand in candidates)
+                        {
+                            // 2a. 正確格式為 "變數名\裝置名"，例如 "fra_w\XCP:1"
+                            if (!string.IsNullOrEmpty(dName))
+                            {
+                                try { elemObj = _experiment.GetMeasureElement($"{cand}\\{dName}"); } catch { }
+                            }
+
+                            // 2b. 直接呼叫裝置物件的 GetMeasureElement
+                            if (elemObj == null)
+                            {
+                                try { elemObj = dev.GetMeasureElement(cand); } catch { }
+                            }
+
+                            // 2c. 查詢裝置對應的 A2L 資料庫並自動掛載進 Experiment
+                            if (elemObj == null)
+                            {
+                                object? dbObj = null;
+                                object? dbElemObj = null;
+                                try
+                                {
+                                    dbObj = dev.GetDatabase();
+                                    if (dbObj != null)
+                                    {
+                                        dynamic dbDyn = dbObj;
+                                        dbElemObj = dbDyn.GetMeasureElement(cand);
+                                        if (dbElemObj != null)
+                                        {
+                                            _experiment.AddMeasureElement(dbElemObj);
+                                            if (!string.IsNullOrEmpty(dName))
+                                            {
+                                                try { elemObj = _experiment.GetMeasureElement($"{cand}\\{dName}"); } catch { }
+                                            }
+                                            if (elemObj == null)
+                                            {
+                                                try { elemObj = _experiment.GetMeasureElement(cand); } catch { }
+                                            }
+                                            elemObj ??= dbElemObj;
+                                            if (ReferenceEquals(elemObj, dbElemObj))
+                                                dbElemObj = null;
+                                        }
+                                    }
+                                }
+                                catch { }
+                                finally
+                                {
+                                    SafeReleaseCom(dbElemObj);
+                                    SafeReleaseCom(dbObj);
+                                }
+                            }
+
+                            if (elemObj != null)
+                            {
+                                resolvedName = cand;
+                                if (!string.IsNullOrEmpty(dName)) deviceName = dName;
+                                break;
+                            }
+                        }
+
+                        if (elemObj != null) break;
+                    }
+                }
+            }
+
+            if (elemObj == null) return false;
+
+            dynamic el = elemObj;
+            try
+            {
+                devObj = el.GetDevice();
+                if (devObj != null)
+                {
+                    dynamic devDyn = devObj;
+                    deviceName = Convert.ToString(devDyn.GetName()) ?? deviceName;
+                }
+            }
+            catch { }
+
+            try { unit = Convert.ToString(el.GetUnit()) ?? "-"; } catch { }
+
+            // 以 INCA 實際識別的正確大小寫名稱存入快取
+            _measElementCache[resolvedName] = el;
+            elemObj = null; // 交由 _measElementCache 管理生命週期，先不釋放
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(devObj);
+            SafeReleaseCom(elemObj);
+        }
+    }
+
+    /// <summary>
+    /// 單次輪詢指定 activePollNames 與已勾選的 Watch 變數，並同步更新 EcuState，確保高通道數下輪詢速度 < 20ms。
     /// </summary>
     public void PollLiveAndWatch(
         EcuState state,
         IEnumerable<Mse8EcuSimulator.Services.DaqChannelItem> channels,
+        ISet<string> activePollNames,
         double elapsedSec)
     {
         if (!IsConnected || _experiment == null || !IsMeasurementRunning())
@@ -655,6 +798,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
         foreach (var ch in channels)
         {
+            if (!ch.IsSelected && !activePollNames.Contains(ch.Name))
+                continue;
+
             if (TryReadMeasure(ch.Name, out double val))
             {
                 ch.UpdateLiveSample(val, "✔ 線上");
@@ -715,6 +861,19 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             {
                 elem = null;
             }
+
+            if (elem == null && !name.Contains('\\'))
+            {
+                try
+                {
+                    elem = _experiment.GetMeasureElement($"{name}\\XCP:1");
+                }
+                catch
+                {
+                    elem = null;
+                }
+            }
+
             _measElementCache[name] = elem;
         }
 

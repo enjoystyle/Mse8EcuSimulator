@@ -1,0 +1,403 @@
+<UserControl x:Class="Mse8EcuSimulator.Views.SimulatorWorkspaceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sp="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
+             xmlns:local="clr-namespace:Mse8EcuSimulator"
+             Background="#F4F6F9">
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <local:CellDirtyToBrushConverter x:Key="CellDirtyToBrush"/>
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#DCE1E8"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Margin" Value="4"/>
+        </Style>
+        <Style x:Key="ToolbarButton" TargetType="Button">
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="Margin" Value="4,0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: 模擬器控制列 -->
+        <Border Grid.Row="0" Style="{StaticResource CardBorder}">
+            <DockPanel LastChildFill="False">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                    <Button Content="▶ 啟動" Command="{Binding StartCommand}" Style="{StaticResource ToolbarButton}" Background="#E8F5E9"/>
+                    <Button Content="⏸ 暫停" Command="{Binding StopCommand}" Style="{StaticResource ToolbarButton}" Background="#FFF3E0"/>
+                    <Button Content="⏭ 單步 (+10ms)" Command="{Binding StepOnceCommand}" Style="{StaticResource ToolbarButton}"/>
+                    <Button Content="↺ 重置" Command="{Binding ResetCommand}" Style="{StaticResource ToolbarButton}"/>
+                    <Button Content="❄️ 20°C 冷車發動" Command="{Binding ColdStart20CCommand}" Style="{StaticResource ToolbarButton}" Background="#E1F5FE"/>
+                    <Separator Margin="8,2"/>
+                    <TextBlock Text="倍速：" VerticalAlignment="Center" Margin="4,0"/>
+                    <Slider Minimum="0.2" Maximum="3.0" Value="{Binding TimeScale}" Width="90" VerticalAlignment="Center" TickFrequency="0.2" IsSnapToTickEnabled="True"/>
+                    <TextBlock Text="{Binding TimeScale, StringFormat={}{0:F1}x}" VerticalAlignment="Center" Width="36" Margin="4,0"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                    <TextBlock Text="模擬時間：" Foreground="#666" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding SimTimeText}" FontWeight="Bold" FontFamily="Consolas" VerticalAlignment="Center" Width="70"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Row 1: 即時監控 KPI 儀表列 -->
+        <UniformGrid Grid.Row="1" Columns="6">
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="引擎轉速 / 目標 (nmot_w)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding RpmText}" FontSize="18" FontWeight="Bold" Foreground="#1565C0"/>
+                    <TextBlock Text="{Binding TargetRpmText, StringFormat=目標: {0}}" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="怠速步進馬達 (osllst_w)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding IscText}" FontSize="16" FontWeight="Bold" Foreground="#2E7D32"/>
+                    <TextBlock Text="{Binding IsIdleFlag, StringFormat=怠速旗標 B__ll: {0}}" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="點火提前角 (zwout)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding IgnitionText}" FontSize="16" FontWeight="Bold" Foreground="#D84315"/>
+                    <TextBlock Text="{Binding TorqueText}" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="相對負荷 / 進氣 (rl_w)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding LoadText}" FontSize="16" FontWeight="Bold" Foreground="#4527A0"/>
+                    <TextBlock Text="BGRLDK + BGRLFG" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="有效噴油脈寬 (tieff_w)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding InjPulseText}" FontSize="18" FontWeight="Bold" Foreground="#00695C"/>
+                    <TextBlock Text="InjSyG_FuInjPah" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardBorder}">
+                <StackPanel>
+                    <TextBlock Text="前氧閉環 (usvkl_w / fr_w)" FontSize="11" Foreground="#666"/>
+                    <TextBlock Text="{Binding O2Text}" FontSize="13" FontWeight="Bold" Foreground="#AD1457"/>
+                    <TextBlock Text="{Binding IsO2LoopFlag, StringFormat=O2 閉環 b__lr: {0}}" FontSize="11" Foreground="#888"/>
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Row 2: 主工作區 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="450" MinWidth="280"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*" MinWidth="420"/>
+            </Grid.ColumnDefinitions>
+
+            <TabControl Grid.Column="0" Margin="4">
+                <!-- Tab 1: 工況與 Bypass 控制 -->
+                <TabItem Header="工況 / 擾動 / Bypass">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8">
+                        <StackPanel>
+                            <Border Background="#1E293B" CornerRadius="6" Padding="8,6" Margin="0,0,0,8">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding TempAndSpeedText}" Foreground="#38BDF8" FontWeight="Bold" FontSize="13" FontFamily="Consolas"/>
+                                    <TextBlock Text="{Binding EnrichmentText}" Foreground="#A7F3D0" FontSize="11.5" FontFamily="Consolas" Margin="0,2,0,3"/>
+                                    <TextBlock Text="{Binding TransientAndProtectText}" Foreground="#FCA5A5" FontSize="11.5" FontFamily="Consolas" Margin="0,0,0,3"/>
+                                    <TextBlock Text="{Binding StateFlagsText}" Foreground="#FDE047" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+
+                            <GroupBox Header="即時工況與全油門 / CVT 負載" Padding="8" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="油門踏板開度 (wdkba_w):" Width="160"/>
+                                        <TextBlock Text="{Binding ThrottlePct, StringFormat={}{0:F1} %}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="0" Maximum="100" Value="{Binding ThrottlePct}" TickFrequency="1"/>
+                                    </DockPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,8">
+                                        <Button Content="0% 收油 (測DFCO)" Command="{Binding SetThrottlePresetCommand}" CommandParameter="0" Padding="6,3" Margin="0,0,4,0"/>
+                                        <Button Content="25% 部分負載" Command="{Binding SetThrottlePresetCommand}" CommandParameter="25" Padding="6,3" Margin="0,0,4,0"/>
+                                        <Button Content="100% WOT 全油門" Command="{Binding SetThrottlePresetCommand}" CommandParameter="100" Padding="6,3" Background="#FFF3E0"/>
+                                        <Button Content="🚀 Tip-In (65%)" Command="{Binding SnapThrottleTipInCommand}" Padding="6,3" Margin="4,0,0,0" Background="#E8F5E9"/>
+                                    </StackPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="副變速箱檔位 (H/L/N/R):" Width="160" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        <ComboBox ItemsSource="{Binding AtvGearOptions}" SelectedIndex="{Binding SelectedAtvGearIndex}" Padding="6,3"/>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,3">
+                                        <TextBlock Text="離合器接合轉速:" Width="160"/>
+                                        <TextBlock Text="{Binding CvtClutchEngageRpm, StringFormat={}{0:F0} rpm}" DockPanel.Dock="Right" Width="62" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="2000" Maximum="4500" Value="{Binding CvtClutchEngageRpm}" TickFrequency="100" IsSnapToTickEnabled="True"/>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,3">
+                                        <TextBlock Text="普利盤全油門變速轉速:" Width="160"/>
+                                        <TextBlock Text="{Binding CvtWotShiftRpm, StringFormat={}{0:F0} rpm}" DockPanel.Dock="Right" Width="62" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="5000" Maximum="9000" Value="{Binding CvtWotShiftRpm}" TickFrequency="100" IsSnapToTickEnabled="True"/>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="外部負載擾動 (電負載):" Width="160"/>
+                                        <TextBlock Text="{Binding ExternalLoadPct, StringFormat={}{0:F1} %}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="0" Maximum="15" Value="{Binding ExternalLoadPct}" TickFrequency="0.5"/>
+                                    </DockPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
+                                        <Button Content="⚡ 施加 +3% 負載" Command="{Binding ApplyLoadPulseCommand}" Padding="8,3" Margin="0,0,6,0" Background="#FFEBEE"/>
+                                        <Button Content="清除負載 (0%)" Command="{Binding ClearLoadPulseCommand}" Padding="8,3"/>
+                                    </StackPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="引擎水溫 (EngDa_tEng):" Width="160"/>
+                                        <TextBlock Text="{Binding EngineTempC, StringFormat={}{0:F1} °C}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="20" Maximum="110" Value="{Binding EngineTempC}" TickFrequency="1"/>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="進氣溫度 IAT (tans):" Width="160"/>
+                                        <TextBlock Text="{Binding IntakeAirTempC, StringFormat={}{0:F0} °C}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="15" Maximum="80" Value="{Binding IntakeAirTempC}" TickFrequency="1"/>
+                                    </DockPanel>
+
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,6">
+                                        <Button Content="💥 模擬爆震發生" Command="{Binding TriggerKnockTestCommand}" Padding="8,4" Margin="0,0,6,0" Background="#FFCDD2" FontWeight="SemiBold"/>
+                                        <Button Content="🌡️ 高進氣溫 (65°C)" Command="{Binding SetHighIatTestCommand}" Padding="8,4" Background="#FFE0B2"/>
+                                    </StackPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="暖車熱力學加速倍率:" Width="160"/>
+                                        <TextBlock Text="{Binding ThermalTimeScale, StringFormat={}{0:F0}x}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="1" Maximum="30" Value="{Binding ThermalTimeScale}" TickFrequency="1" IsSnapToTickEnabled="True"/>
+                                    </DockPanel>
+
+                                    <DockPanel Margin="0,4">
+                                        <TextBlock Text="實體噴油偏差 (測 O2 PI):" Width="160"/>
+                                        <TextBlock Text="{Binding PlantFuelBias, StringFormat={}{0:F2}x}" DockPanel.Dock="Right" Width="55" TextAlignment="Right" FontWeight="Bold"/>
+                                        <Slider Minimum="0.88" Maximum="1.12" Value="{Binding PlantFuelBias}" TickFrequency="0.01"/>
+                                    </DockPanel>
+                                </StackPanel>
+                            </GroupBox>
+
+                            <GroupBox Header="V1 閉環控制啟用開關" Padding="8" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <CheckBox Content="啟用怠速慢速空氣閉環 (ISC 步進馬達)" IsChecked="{Binding EnableIdleAir}" Margin="0,3"/>
+                                    <CheckBox Content="啟用怠速快速點火閉環 (IGA 扭力儲備)" IsChecked="{Binding EnableIdleIgnition}" Margin="0,3"/>
+                                    <CheckBox Content="啟用前氧感測器 PI 閉環 (O2 LR)" IsChecked="{Binding EnableO2ClosedLoop}" Margin="0,3"/>
+                                </StackPanel>
+                            </GroupBox>
+
+                            <GroupBox Header="進階補償 Bypass 開關" Padding="8">
+                                <StackPanel>
+                                    <CheckBox Content="Bypass 冷啟動加濃 (fstns = 1.0)" IsChecked="{Binding BypassColdStart}" Margin="0,3"/>
+                                    <CheckBox Content="Bypass 暖機加濃 (fwl = 1.0)" IsChecked="{Binding BypassWarmup}" Margin="0,3"/>
+                                    <CheckBox Content="Bypass 過渡油膜補償 (rkukg_w = 0)" IsChecked="{Binding BypassWallFilm}" Margin="0,3"/>
+                                    <CheckBox Content="Bypass 減速/超轉斷油 (B_sa = false)" IsChecked="{Binding BypassFuelCutoff}" Margin="0,3"/>
+                                    <CheckBox Content="Bypass 全油門加濃 (B_vl = false)" IsChecked="{Binding BypassWot}" Margin="0,3"/>
+                                    <CheckBox Content="Bypass 爆震與高進氣溫退角 (dzw_kr = 0)" IsChecked="{Binding BypassKnock}" Margin="0,3"/>
+                                </StackPanel>
+                            </GroupBox>
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <!-- Tab 2: 線上標定參數編輯器 -->
+                <TabItem Header="標定參數編輯器 (DCM)">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="140"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <TextBlock Text="搜尋參數：" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Text="{Binding ParameterSearchText, UpdateSourceTrigger=PropertyChanged}" Padding="4,2"/>
+                        </DockPanel>
+
+                        <ListBox Grid.Row="1"
+                                 ItemsSource="{Binding FilteredParameters}"
+                                 SelectedItem="{Binding SelectedParameterItem}"
+                                 DisplayMemberPath="DisplayText"
+                                 FontFamily="Consolas, Microsoft JhengHei"
+                                 Margin="0,0,0,6"/>
+
+                        <Border Grid.Row="2" Background="#EEF3F8" BorderBrush="#CFD8E3" BorderThickness="1" Padding="7,5" CornerRadius="4" Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="{Binding SelectedParameterChineseName}" FontWeight="Bold" FontSize="12.5" Foreground="#0D47A1" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding SelectedParameterFormula}" FontSize="11" FontFamily="Consolas" Foreground="#2E7D32" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                <TextBlock Text="{Binding SelectedParameterRangeText}" FontSize="11" FontWeight="SemiBold" Foreground="#B45309" TextWrapping="Wrap" Margin="0,0,0,2"/>
+                                <TextBlock Text="{Binding SelectedParameterInfo}" FontSize="10.5" Foreground="#555" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Row="3" Background="#F8FAFC" BorderBrush="#DCE1E8" BorderThickness="1" CornerRadius="4" Padding="5,4" Margin="0,0,0,5">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelectedScalar}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <DockPanel LastChildFill="False">
+                                <TextBlock Text="圈選批次：" VerticalAlignment="Center" FontSize="11" Foreground="#444" Margin="0,0,4,0"/>
+                                <TextBox x:Name="BatchOperandBox" Text="1.0" Width="62" Padding="3,1" FontFamily="Consolas" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
+                                <Button Content="=" ToolTip="設為指定值" Click="OnBatchOpClick" Tag="=" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="+" ToolTip="選取範圍加上數值" Click="OnBatchOpClick" Tag="+" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="-" ToolTip="選取範圍減去數值" Click="OnBatchOpClick" Tag="-" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="×" ToolTip="選取範圍乘以倍率" Click="OnBatchOpClick" Tag="*" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="÷" ToolTip="選取範圍除以倍率" Click="OnBatchOpClick" Tag="/" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="📋" ToolTip="複製選取區塊 (Ctrl+C)" Click="OnCopyCellsClick" Width="28" Margin="6,0,1,0"/>
+                                <Button Content="📥" ToolTip="貼上數值區塊 (Ctrl+V)" Click="OnPasteCellsClick" Width="28" Margin="1,0"/>
+                            </DockPanel>
+                        </Border>
+
+                        <StackPanel Grid.Row="4"
+                                    Visibility="{Binding IsSelectedScalar, Converter={StaticResource BoolToVis}}"
+                                    Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8">
+                            <TextBlock Text="標量數值 (WERT)：" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox Text="{Binding SelectedScalarText, UpdateSourceTrigger=PropertyChanged}" Width="140" Padding="4,2" FontFamily="Consolas"/>
+                        </StackPanel>
+
+                        <DataGrid x:Name="ParamDataGrid"
+                                  Grid.Row="4"
+                                  ItemsSource="{Binding SelectedTableView}"
+                                  AutoGenerateColumns="True"
+                                  AutoGeneratingColumn="OnAutoGeneratingMapColumn"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  CanUserSortColumns="False"
+                                  ClipboardCopyMode="ExcludeHeader"
+                                  PreviewKeyDown="OnParamDataGridPreviewKeyDown"
+                                  SelectionUnit="Cell"
+                                  SelectionMode="Extended"
+                                  FontFamily="Consolas"
+                                  FontSize="11">
+                            <DataGrid.CellStyle>
+                                <Style TargetType="DataGridCell">
+                                    <Setter Property="Foreground" Value="#1E293B"/>
+                                    <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                                    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                                    <Setter Property="Background">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource CellDirtyToBrush}">
+                                                <Binding />
+                                                <Binding RelativeSource="{RelativeSource Self}" Path="Column"/>
+                                                <Binding RelativeSource="{RelativeSource AncestorType=Window}" Path="DataContext"/>
+                                                <Binding RelativeSource="{RelativeSource AncestorType=Window}" Path="DataContext.DirtyVersion"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="Background" Value="#BFDBFE"/>
+                                            <Setter Property="Foreground" Value="#0F172A"/>
+                                            <Setter Property="BorderBrush" Value="#2563EB"/>
+                                            <Setter Property="BorderThickness" Value="1.5"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.CellStyle>
+                            <DataGrid.Style>
+                                <Style TargetType="DataGrid">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelectedScalar}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.Style>
+                        </DataGrid>
+
+                        <UniformGrid Grid.Row="5" Columns="2" Margin="0,6,0,0">
+                            <Button Content="✔ 套用寫入目標" Command="{Binding ApplySelectedParameterCommand}" Padding="6,6" Margin="0,0,3,0" FontWeight="Bold" Background="#E3F2FD"/>
+                            <Button Content="↺ 還原此參數原始值" Command="{Binding RevertSelectedParameterCommand}" Padding="6,6" Margin="3,0,0,0" Background="#FFF8E1"/>
+                        </UniformGrid>
+                    </Grid>
+                </TabItem>
+
+                <!-- Tab 3: Diff 版本比對 & Auto-Tune -->
+                <TabItem Header="Diff / Auto-Tune">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <GroupBox Grid.Row="0" Header="{Binding ModifiedCellCount, StringFormat=已修改待匯出差異清單 ({0} 處)}" Padding="6">
+                            <DockPanel>
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                    <Button Content="🔄 重新整理 Diff" Command="{Binding RefreshDiffListCommand}" Padding="8,4" Margin="0,0,6,0"/>
+                                    <Button Content="↩ 一鍵還原全部參數" Command="{Binding RevertAllParametersCommand}" Padding="8,4" Background="#FFEBEE"/>
+                                    <Button Content="📌 設為新基準" Command="{Binding SetCurrentAsBaselineCommand}" Padding="8,4" Margin="6,0,0,0" Background="#E8F5E9"/>
+                                </StackPanel>
+                                <DataGrid ItemsSource="{Binding DiffEntries}" AutoGenerateColumns="False" IsReadOnly="True" FontSize="11" FontFamily="Consolas">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="參數" Binding="{Binding ParameterName}" Width="85"/>
+                                        <DataGridTextColumn Header="座標" Binding="{Binding Location}" Width="90"/>
+                                        <DataGridTextColumn Header="原始" Binding="{Binding OriginalValue, StringFormat=G5}" Width="65"/>
+                                        <DataGridTextColumn Header="目前" Binding="{Binding CurrentValue, StringFormat=G5}" Width="65"/>
+                                        <DataGridTextColumn Header="差異" Binding="{Binding DeltaText}" Width="65"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </GroupBox>
+
+                        <Separator Grid.Row="1" Margin="0,6"/>
+
+                        <GroupBox Grid.Row="2" Header="穩態閉環誤差統計 (Auto-Tune O2 Trim %)" Padding="6">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="{Binding AutoTuneSummaryText}" FontSize="11" FontWeight="SemiBold" Foreground="#00695C" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                    <Button Content="✨ 一鍵套用建議修正至 KRKTE" Command="{Binding ApplyAutoTuneToKrkteCommand}" Padding="8,4" Margin="0,0,6,0" Background="#E8F5E9" FontWeight="SemiBold"/>
+                                    <Button Content="清除統計" Command="{Binding ResetAutoTuneCommand}" Padding="8,4"/>
+                                </StackPanel>
+                                <DataGrid ItemsSource="{Binding AutoTuneTableView}" AutoGenerateColumns="True" IsReadOnly="True" FontSize="10.5" FontFamily="Consolas"/>
+                            </DockPanel>
+                        </GroupBox>
+                    </Grid>
+                </TabItem>
+            </TabControl>
+
+            <GridSplitter Grid.Column="1"
+                          Width="6"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          Background="#DCE1E8"
+                          Cursor="SizeWE"
+                          ShowsPreview="False"/>
+
+            <!-- 右側 2x2 預設示波器 -->
+            <UniformGrid Grid.Column="2" Rows="2" Columns="2">
+                <Border Style="{StaticResource CardBorder}"><sp:WpfPlot x:Name="PlotRpm"/></Border>
+                <Border Style="{StaticResource CardBorder}"><sp:WpfPlot x:Name="PlotIgnition"/></Border>
+                <Border Style="{StaticResource CardBorder}"><sp:WpfPlot x:Name="PlotAir"/></Border>
+                <Border Style="{StaticResource CardBorder}"><sp:WpfPlot x:Name="PlotO2"/></Border>
+            </UniformGrid>
+        </Grid>
+    </Grid>
+</UserControl>

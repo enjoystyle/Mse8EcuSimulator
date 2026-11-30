@@ -1,0 +1,19 @@
+<Window x:Class="Mse8EcuSimulator.Views.MapCurvePreviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sp="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
+        Title="標定曲線 / MAP 切片圖形檢視" Height="520" Width="820"
+        WindowStartupLocation="CenterOwner">
+    <DockPanel Margin="8">
+        <Border DockPanel.Dock="Top" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,6">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <RadioButton x:Name="RbSlices" Content="多負荷切片曲線 (檢查平滑度)" IsChecked="True" Checked="OnModeChanged" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <RadioButton x:Name="RbHeatmap" Content="2D 熱力圖 (Heatmap)" Checked="OnModeChanged" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                </StackPanel>
+                <TextBlock x:Name="TxtTitle" Text="參數圖形預覽" FontWeight="Bold" FontSize="13" Foreground="#0F172A" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+        <sp:WpfPlot x:Name="MapPlot"/>
+    </DockPanel>
+</Window>

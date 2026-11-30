@@ -1,0 +1,558 @@
+<UserControl x:Class="Mse8EcuSimulator.Views.IncaCalibrationWorkspaceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sp="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
+             xmlns:local="clr-namespace:Mse8EcuSimulator"
+             Background="#F4F6F9">
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <local:CellDirtyToBrushConverter x:Key="CellDirtyToBrush"/>
+        <local:AutoFuelCellBrushConverter x:Key="AutoFuelCellBrush"/>
+    </UserControl.Resources>
+
+    <UserControl.InputBindings>
+        <KeyBinding Key="Z" Modifiers="Control" Command="{Binding UndoCalibrationCommand}"/>
+        <KeyBinding Key="Y" Modifiers="Control" Command="{Binding RedoCalibrationCommand}"/>
+    </UserControl.InputBindings>
+
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 頂部：3 排 x 8 欄 (共 24 張) 自選即時數值卡片 -->
+        <ItemsControl Grid.Row="0" ItemsSource="{Binding KpiSlots}" Margin="0,0,0,4">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <UniformGrid Rows="3" Columns="8"/>
+                </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Border Background="{Binding CardBackground}" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="4,2" Margin="1.5">
+                        <Border.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="⚙ 設定上下限與警示顏色..." Click="OnKpiCardAlertSettingClick"/>
+                                <MenuItem Header="🚫 設為（不使用）" Click="OnKpiCardDisableClick"/>
+                            </ContextMenu>
+                        </Border.ContextMenu>
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsSlotDisabled}" Value="True">
+                                        <Setter Property="Opacity" Value="0.65"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel>
+                            <ComboBox ItemsSource="{Binding DataContext.KpiChannelOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                      SelectedValue="{Binding SelectedChannelName}"
+                                      SelectedValuePath="Name"
+                                      DisplayMemberPath="FullDisplayLabel"
+                                      ToolTip="{Binding Title}"
+                                      IsEditable="True"
+                                      VirtualizingPanel.IsVirtualizing="True"
+                                      VirtualizingPanel.VirtualizationMode="Recycling"
+                                      FontSize="11"
+                                      Padding="2,1"
+                                      Margin="0,0,0,1">
+                                <ComboBox.Resources>
+                                    <Style TargetType="Popup">
+                                        <Setter Property="MinWidth" Value="280"/>
+                                    </Style>
+                                </ComboBox.Resources>
+                                <ComboBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <VirtualizingStackPanel />
+                                    </ItemsPanelTemplate>
+                                </ComboBox.ItemsPanel>
+                            </ComboBox>
+                            <TextBlock Text="{Binding ValueText}" FontSize="18" FontWeight="Bold" FontFamily="Consolas" Foreground="{Binding ValueForeground}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding SubInfoText}" FontSize="10" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- 下方主工作區：左側標定與自動化 | 中間拖曳分隔條 | 右側多軸示波器 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="44*" MinWidth="360"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="56*" MinWidth="420"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左側：MAP 標定編輯器 / Diff / 基礎油量 Auto-Tune -->
+            <TabControl Grid.Column="0">
+                <TabItem Header="MAP / Scalar 標定">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="130"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <Button DockPanel.Dock="Right" Content="📖 匯入中文字典" Command="{Binding ImportChineseDictionaryCommand}" ToolTip="匯入 JSON 格式 {&quot;變數名&quot;:&quot;中文說明&quot;} 字典" Padding="6,2" Margin="6,0,0,0" Background="#FEF3C7" FontSize="11"/>
+                            <TextBlock Text="搜尋參數：" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Text="{Binding ParameterSearchText, UpdateSourceTrigger=PropertyChanged}" Padding="4,2"/>
+                        </DockPanel>
+
+                        <ListBox Grid.Row="1"
+                                 ItemsSource="{Binding FilteredParameters}"
+                                 SelectedItem="{Binding SelectedParameterItem}"
+                                 DisplayMemberPath="DisplayText"
+                                 FontFamily="Consolas, Microsoft JhengHei"
+                                 Margin="0,0,0,6"/>
+
+                        <Border Grid.Row="2" Background="#EEF3F8" BorderBrush="#CFD8E3" BorderThickness="1" Padding="7,5" CornerRadius="4" Margin="0,0,0,6">
+                            <StackPanel>
+                                <TextBlock Text="{Binding SelectedParameterChineseName}" FontWeight="Bold" FontSize="12.5" Foreground="#0D47A1" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding SelectedParameterFormula}" FontSize="11" FontFamily="Consolas" Foreground="#2E7D32" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                <TextBlock Text="{Binding SelectedParameterRangeText}" FontSize="11" FontWeight="SemiBold" Foreground="#B45309" TextWrapping="Wrap" Margin="0,0,0,2"/>
+                                <TextBlock Text="{Binding SelectedParameterInfo}" FontSize="10.5" Foreground="#555" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Row="3" Background="#F8FAFC" BorderBrush="#DCE1E8" BorderThickness="1" CornerRadius="4" Padding="5,4" Margin="0,0,0,5">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelectedScalar}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <DockPanel LastChildFill="False">
+                                <TextBlock Text="圈選批次：" VerticalAlignment="Center" FontSize="11" Foreground="#444" Margin="0,0,4,0"/>
+                                <TextBox x:Name="IncaBatchOperandBox" Text="1.0" Width="62" Padding="3,1" FontFamily="Consolas" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
+                                <Button Content="=" ToolTip="設為指定值" Click="OnBatchOpClick" Tag="=" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="+" ToolTip="選取範圍加上數值" Click="OnBatchOpClick" Tag="+" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="-" ToolTip="選取範圍減去數值" Click="OnBatchOpClick" Tag="-" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="×" ToolTip="選取範圍乘以倍率" Click="OnBatchOpClick" Tag="*" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="÷" ToolTip="選取範圍除以倍率" Click="OnBatchOpClick" Tag="/" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="📋" ToolTip="複製選取區塊 (Ctrl+C)" Click="OnCopyCellsClick" Width="28" Margin="6,0,1,0"/>
+                                <Button Content="📥" ToolTip="貼上數值區塊 (Ctrl+V)" Click="OnPasteCellsClick" Width="28" Margin="1,0"/>
+                            </DockPanel>
+                        </Border>
+
+                        <StackPanel Grid.Row="4"
+                                    Visibility="{Binding IsSelectedScalar, Converter={StaticResource BoolToVis}}"
+                                    Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8">
+                            <TextBlock Text="標量數值 (WERT)：" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox Text="{Binding SelectedScalarText, UpdateSourceTrigger=PropertyChanged}" Width="140" Padding="4,2" FontFamily="Consolas"/>
+                        </StackPanel>
+
+                        <DataGrid x:Name="IncaParamDataGrid"
+                                  Grid.Row="4"
+                                  ItemsSource="{Binding SelectedTableView}"
+                                  AutoGenerateColumns="True"
+                                  AutoGeneratingColumn="OnAutoGeneratingMapColumn"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  CanUserSortColumns="False"
+                                  ClipboardCopyMode="ExcludeHeader"
+                                  PreviewKeyDown="OnParamDataGridPreviewKeyDown"
+                                  SelectionUnit="Cell"
+                                  SelectionMode="Extended"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
+                                  FontFamily="Consolas"
+                                  FontSize="11">
+                            <DataGrid.CellStyle>
+                                <Style TargetType="DataGridCell">
+                                    <Setter Property="Foreground" Value="#1E293B"/>
+                                    <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                                    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                                    <Setter Property="Background">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource CellDirtyToBrush}">
+                                                <Binding />
+                                                <Binding RelativeSource="{RelativeSource Self}" Path="Column"/>
+                                                <Binding RelativeSource="{RelativeSource AncestorType=Window}" Path="DataContext"/>
+                                                <Binding RelativeSource="{RelativeSource AncestorType=Window}" Path="DataContext.DirtyVersion"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="Background" Value="#BFDBFE"/>
+                                            <Setter Property="Foreground" Value="#0F172A"/>
+                                            <Setter Property="BorderBrush" Value="#2563EB"/>
+                                            <Setter Property="BorderThickness" Value="1.5"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.CellStyle>
+                            <DataGrid.Style>
+                                <Style TargetType="DataGrid">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSelectedScalar}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.Style>
+                        </DataGrid>
+
+                        <UniformGrid Grid.Row="5" Columns="2" Margin="0,6,0,0">
+                            <Button Content="✔ 寫入 INCA WP" Command="{Binding ApplySelectedParameterCommand}" Padding="6,6" Margin="0,0,3,0" FontWeight="Bold" Background="#E3F2FD"/>
+                            <Button Content="↺ 還原此參數原始值" Command="{Binding RevertSelectedParameterCommand}" Padding="6,6" Margin="3,0,0,0" Background="#FFF8E1"/>
+                        </UniformGrid>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="Diff 版本比對">
+                    <DockPanel Margin="6">
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                            <Button Content="🔄 重新整理 Diff" Command="{Binding RefreshDiffListCommand}" Padding="8,4" Margin="0,0,6,0"/>
+                            <Button Content="↩ 一鍵還原全部參數" Command="{Binding RevertAllParametersCommand}" Padding="8,4" Background="#FFEBEE"/>
+                            <Button Content="📌 設為新基準" Command="{Binding SetCurrentAsBaselineCommand}" Padding="8,4" Margin="6,0,0,0" Background="#E8F5E9"/>
+                        </StackPanel>
+                        <DataGrid ItemsSource="{Binding DiffEntries}"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
+                                  FontSize="11"
+                                  FontFamily="Consolas">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="參數" Binding="{Binding ParameterName}" Width="95"/>
+                                <DataGridTextColumn Header="座標" Binding="{Binding Location}" Width="95"/>
+                                <DataGridTextColumn Header="原始" Binding="{Binding OriginalValue, StringFormat=G5}" Width="70"/>
+                                <DataGridTextColumn Header="目前" Binding="{Binding CurrentValue, StringFormat=G5}" Width="70"/>
+                                <DataGridTextColumn Header="差異" Binding="{Binding DeltaText}" Width="70"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
+                </TabItem>
+
+                <TabItem Header="基礎油量 Auto-Tune (AFR)">
+                    <DockPanel Margin="6">
+                        <Border DockPanel.Dock="Top" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,6">
+                            <StackPanel>
+                                <CheckBox Content="啟用外部寬域 AFR 標定模式 (ES415 實測 AFR vs 目標 AFR)"
+                                          IsChecked="{Binding UseExternalAfrMode}"
+                                          FontWeight="Bold" Margin="0,0,0,6"/>
+                                <DockPanel Margin="0,2">
+                                    <TextBlock Text="外部 AFR 通道:" Width="105" VerticalAlignment="Center"/>
+                                    <ComboBox ItemsSource="{Binding DaqChannels}"
+                                              SelectedValue="{Binding ExternalAfrChannelName}"
+                                              SelectedValuePath="Name"
+                                              DisplayMemberPath="FullDisplayLabel"
+                                              IsEditable="True"
+                                              FontSize="11"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,4,0,2">
+                                    <TextBlock Text="目標 AFR:" Width="105" VerticalAlignment="Center"/>
+                                    <TextBox Text="{Binding TargetAfr, UpdateSourceTrigger=PropertyChanged}" Width="80" Padding="4,2" FontFamily="Consolas" HorizontalAlignment="Left"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding AutoTuneSummaryText}" FontSize="11" FontWeight="SemiBold" Foreground="#00695C" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                            <Button Content="✨ 一鍵套用建議修正至 KRKTE" Command="{Binding ApplyAutoTuneToKrkteCommand}" Padding="8,4" Margin="0,0,6,0" Background="#E8F5E9" FontWeight="SemiBold"/>
+                            <Button Content="清除統計" Command="{Binding ResetAutoTuneCommand}" Padding="8,4"/>
+                        </StackPanel>
+
+                        <DataGrid ItemsSource="{Binding AutoTuneTableView}"
+                                  AutoGenerateColumns="True"
+                                  IsReadOnly="True"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
+                                  FontSize="10.5"
+                                  FontFamily="Consolas"/>
+                    </DockPanel>
+                </TabItem>
+
+                <TabItem Header="自動基礎油量標定">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 0. ECU 閉迴路溫度門檻快速開關與誤差來源切換 -->
+                        <Border Grid.Row="0" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,5">
+                            <DockPanel LastChildFill="False">
+                                <WrapPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                                    <TextBlock Text="閉迴路溫度門檻:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <TextBox Text="{Binding O2ClosedLoopTempParam}" Width="135" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                    <TextBlock Text="開迴路強制溫度(°C):" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <TextBox Text="{Binding O2ForceOpenLoopTempC}" Width="46" FontFamily="Consolas" Padding="3,1" Margin="0,0,8,0"/>
+                                    <CheckBox Content="啟用 O2 閉迴路 (取消則寫入上述溫度強制開迴路)"
+                                              IsChecked="{Binding IsEcuO2ClosedLoopEnabled}"
+                                              Command="{Binding ToggleEcuO2ClosedLoopCommand}"
+                                              FontWeight="Bold" VerticalAlignment="Center" FontSize="11"/>
+                                </WrapPanel>
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <TextBlock Text="誤差來源:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="128" FontSize="11" Padding="4,1">
+                                        <ComboBoxItem Content="外部寬域 AFR"/>
+                                        <ComboBoxItem Content="內部 O2 閉迴路 fr_w"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <!-- 1. 狀態與即時 AFR 顯示列 -->
+                        <Border Grid.Row="1" Background="#FEF3C7" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,5">
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock Text="{Binding AutoFuelProgressText}" DockPanel.Dock="Right" FontWeight="Bold" Foreground="#15803D" FontSize="11.5" Margin="8,0,0,0"/>
+                                    <TextBlock Text="{Binding AutoFuelStatusBanner}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding AutoFuelLiveReadout}" FontFamily="Consolas" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 2. 目標表與正負獨立死區邊界設定 -->
+                        <GroupBox Grid.Row="2" Header="目標 MAP 與邊界條件設定" Padding="5" Margin="0,0,0,5">
+                            <StackPanel>
+                                <UniformGrid Columns="4" Margin="0,0,0,3">
+                                    <DockPanel Margin="0,1,4,1">
+                                        <TextBlock Text="油量表:" Width="48" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelTargetMapName, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="λ 目標表:" Width="56" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelLambdaMapName}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="AFR通道:" Width="56" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelAfrChannelName}" SelectedValuePath="Name" DisplayMemberPath="Name" IsEditable="True" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
+                                        <TextBlock Text="Stoich:" Width="44" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelStoichAfr}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                </UniformGrid>
+
+                                <UniformGrid Columns="4">
+                                    <DockPanel Margin="0,1,4,1">
+                                        <TextBlock Text="RPM容許±:" Width="64" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelRpmTol}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="負荷容許±:" Width="66" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelTpsTol}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="穩態秒數:" Width="58" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelHoldSec}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
+                                        <TextBlock Text="單步上限%:" Width="66" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelMaxStepPct}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,2,4,1">
+                                        <TextBlock Text="死區 +上限(%):" Width="82" VerticalAlignment="Center" Foreground="#B45309" FontWeight="SemiBold"/>
+                                        <TextBox Text="{Binding AutoFuelPosDeadbandPct}" FontFamily="Consolas" Padding="2,1" ToolTip="偏稀正誤差容許上限，例如 +1.5"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,2,4,1">
+                                        <TextBlock Text="死區 -下限(%):" Width="82" VerticalAlignment="Center" Foreground="#0369A1" FontWeight="SemiBold"/>
+                                        <TextBox Text="{Binding AutoFuelNegDeadbandPct}" FontFamily="Consolas" Padding="2,1" ToolTip="偏濃負誤差容許下限，例如 -1.5 或 -2.0"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,2,4,1">
+                                        <TextBlock Text="異常過濾±%:" Width="74" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelMaxErrPct}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,2,0,1">
+                                        <TextBlock Text="學習增益:" Width="58" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelGain}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                </UniformGrid>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <!-- 3. 控制按鈕、兩種平滑模式與顏色圖例 -->
+                        <DockPanel Grid.Row="3" Margin="0,0,0,5">
+                            <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                                <Button Content="▶ 啟動/暫停" Command="{Binding ToggleAutoFuelCalibrationCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
+                                <Button Content="✔ 寫入修改" Command="{Binding ApplyAutoFuelMapEditsCommand}" ToolTip="將手動修改或貼上的數值寫入 INCA" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="SemiBold"/>
+                                <Button Content="〰 A:錨定平滑" Click="OnSmoothModeAClick" ToolTip="鎖定綠格不變，平滑圈選範圍（未圈選則全表）" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
+                                <Button Content="〰 B:圈選自由平滑" Click="OnSmoothModeBClick" ToolTip="不鎖定綠格，保留圈選外框並平滑內部（適合手動改完後使用）" Padding="6,4" Margin="0,0,4,2" Background="#F3E8FF"/>
+                                <Button Content="📈 曲線圖" Click="OnShowMapCurveChartClick" ToolTip="開啟獨立 2D MAP / 1D 曲線圖形檢視視窗" Padding="6,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
+                                <Button Content="↩" Command="{Binding UndoCalibrationCommand}" ToolTip="復原上一步 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
+                                <Button Content="↪" Command="{Binding RedoCalibrationCommand}" ToolTip="重做下一步 (Ctrl+Y)" Padding="5,4" Margin="0,0,4,2"/>
+                                <Button Content="📋 複製" Click="OnAutoFuelCopyClick" Padding="5,4" Margin="0,0,2,2"/>
+                                <Button Content="📥 貼上" Click="OnAutoFuelPasteClick" Padding="5,4" Margin="0,0,4,2"/>
+                                <Button Content="↺ 清除進度" Command="{Binding ResetAutoFuelProgressCommand}" Padding="6,4" Margin="0,0,6,2"/>
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                <Border Background="#BAE6FD" Padding="4,1" Margin="1,0" CornerRadius="2"><TextBlock Text="藍:游標" FontSize="10"/></Border>
+                                <Border Background="#FDE047" Padding="4,1" Margin="1,0" CornerRadius="2"><TextBlock Text="黃:修正" FontSize="10"/></Border>
+                                <Border Background="#86EFAC" Padding="4,1" Margin="1,0" CornerRadius="2"><TextBlock Text="綠:完成" FontSize="10"/></Border>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <!-- 4. 基礎油量 MAP：支援直接編輯、Ctrl+C/V 複製貼上、藍/黃/綠即時高亮 -->
+                        <DataGrid x:Name="AutoFuelDataGrid"
+                                  Grid.Row="4"
+                                  ItemsSource="{Binding AutoFuelMapView}"
+                                  AutoGenerateColumns="True"
+                                  AutoGeneratingColumn="OnAutoFuelGeneratingColumn"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  CanUserSortColumns="False"
+                                  ClipboardCopyMode="ExcludeHeader"
+                                  SelectionMode="Extended"
+                                  SelectionUnit="Cell"
+                                  PreviewKeyDown="OnAutoFuelGridPreviewKeyDown"
+                                  CellEditEnding="OnAutoFuelCellEditEnding"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  FontFamily="Consolas"
+                                  FontSize="10.5">
+                            <DataGrid.CellStyle>
+                                <Style TargetType="DataGridCell">
+                                    <Setter Property="Foreground" Value="#0F172A"/>
+                                    <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                                    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                                    <Setter Property="Background">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource AutoFuelCellBrush}">
+                                                <Binding RelativeSource="{RelativeSource Self}"/>
+                                                <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                <Binding Path="DataContext.AutoFuelVisualVersion" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Style.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="BorderBrush" Value="#1D4ED8"/>
+                                            <Setter Property="BorderThickness" Value="2"/>
+                                            <Setter Property="Foreground" Value="#0F172A"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.CellStyle>
+                        </DataGrid>
+                    </Grid>
+                </TabItem>
+            </TabControl>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="#CBD5E1" Cursor="SizeWE"/>
+
+            <!-- 右側：INCA 多軸即時示波器 + XCP/ES650/ES415 變數勾選 -->
+            <Border Grid.Column="2" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="265"/>
+                    </Grid.ColumnDefinitions>
+
+                    <sp:WpfPlot x:Name="IncaPlotDaq" Grid.Column="0"/>
+
+                    <DockPanel Grid.Column="1" Margin="6,0,0,0">
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                            <TextBlock Text="{Binding IncaMeasureStatusText}" FontWeight="Bold" FontSize="11" Foreground="#0F172A" Margin="0,0,0,4"/>
+                            <TextBlock Text="量測變數 (XCP / ES650 / ES415)" FontWeight="Bold" FontSize="11.5" Margin="0,0,0,3"/>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Left" Content="📄 載入 .A2L" Command="{Binding LoadA2lIndexCommand}"
+                                        ToolTip="純文字快速索引 A2L 內的量測變數名稱清單（不佔記憶體）"
+                                        Padding="6,2" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding LoadedA2lFileName}" VerticalAlignment="Center" FontSize="10.5" Foreground="#475569" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" Content="＋加入" Command="{Binding AddIncaWatchChannelCommand}" Padding="6,2" Margin="4,0,0,0" Background="#DCFCE7" FontWeight="SemiBold"/>
+                                <ComboBox x:Name="CmbA2lSearch"
+                                          ItemsSource="{Binding FilteredA2lMeasurements}"
+                                          Text="{Binding NewIncaChannelName, UpdateSourceTrigger=PropertyChanged}"
+                                          TextSearch.TextPath="Name"
+                                          IsEditable="True"
+                                          IsTextSearchEnabled="False"
+                                          TextBoxBase.TextChanged="OnA2lSearchTextChanged"
+                                          VirtualizingPanel.IsVirtualizing="True"
+                                          VirtualizingPanel.VirtualizationMode="Recycling"
+                                          ToolTip="輸入關鍵字搜尋 A2L 變數 (如 fra_w, rka_w, AFR) 或直接輸入名稱後按加入"
+                                          Padding="4,2">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding DisplayLabel}" FontFamily="Consolas" FontSize="11"/>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                    <ComboBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <VirtualizingStackPanel />
+                                        </ItemsPanelTemplate>
+                                    </ComboBox.ItemsPanel>
+                                </ComboBox>
+                            </DockPanel>
+                            <TextBox Text="{Binding WatchFilterText, UpdateSourceTrigger=PropertyChanged}" ToolTip="輸入關鍵字篩選變數 (如 AFR, ES650, nmot)" Padding="4,2" Margin="0,0,0,4"/>
+                            <UniformGrid Columns="3">
+                                <Button Content="📊 CSV" Command="{Binding ExportDaqCsvCommand}" Padding="3,3" Margin="0,0,2,0" Background="#E0F2FE" FontWeight="SemiBold"/>
+                                <Button Content="🗑 清除" Command="{Binding ClearDaqLogCommand}" Padding="3,3" Margin="1,0"/>
+                                <Button Content="↺ 極值" Command="{Binding ResetWatchMinMaxCommand}" Padding="3,3" Margin="2,0,0,0"/>
+                            </UniformGrid>
+                        </StackPanel>
+                        <ListBox ItemsSource="{Binding FilteredDaqChannels}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="2,3">
+                                        <Border.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="✏ 修改中文說明..." Click="OnEditChannelDescriptionClick"/>
+                                                <MenuItem Header="🗑 刪除此監控變數"
+                                                          Command="{Binding DataContext.RemoveWatchChannelCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                          CommandParameter="{Binding}"/>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Right"
+                                                        Content="✕"
+                                                        ToolTip="刪除此監控變數"
+                                                        Command="{Binding DataContext.RemoveWatchChannelCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Background="Transparent" BorderThickness="0" Foreground="#DC2626" FontWeight="Bold"
+                                                        Padding="4,0" Margin="4,0,0,0" Cursor="Hand"/>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentValue, StringFormat=G5}" FontFamily="Consolas" FontSize="11" Foreground="#334155" VerticalAlignment="Center"/>
+                                                <CheckBox IsChecked="{Binding IsSelected}" ToolTip="{Binding FullDisplayLabel}" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontFamily="Consolas" FontSize="11.5"/>
+                                                </CheckBox>
+                                            </DockPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="18,2,0,0" Visibility="{Binding IsSelected, Converter={StaticResource BoolToVis}}">
+                                                <ComboBox SelectedIndex="{Binding AxisGroupIndex}" Width="54" FontSize="10" Padding="2,0" ToolTip="指定 Y 軸群組">
+                                                    <ComboBoxItem Content="自動"/>
+                                                    <ComboBoxItem Content="L1"/>
+                                                    <ComboBoxItem Content="R1"/>
+                                                    <ComboBoxItem Content="L2"/>
+                                                    <ComboBoxItem Content="R2"/>
+                                                </ComboBox>
+                                                <TextBlock Text="Min:" FontSize="10" Foreground="#64748B" VerticalAlignment="Center" Margin="4,0,2,0"/>
+                                                <TextBox Text="{Binding YMinText, UpdateSourceTrigger=PropertyChanged}" Width="46" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
+                                                <TextBlock Text="Max:" FontSize="10" Foreground="#64748B" VerticalAlignment="Center" Margin="4,0,2,0"/>
+                                                <TextBox Text="{Binding YMaxText, UpdateSourceTrigger=PropertyChanged}" Width="46" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

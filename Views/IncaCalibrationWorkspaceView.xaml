@@ -241,45 +241,91 @@
                     </DockPanel>
                 </TabItem>
 
-                <TabItem Header="基礎油量 Auto-Tune (AFR)">
-                    <DockPanel Margin="6">
-                        <Border DockPanel.Dock="Top" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,6">
-                            <StackPanel>
-                                <CheckBox Content="啟用外部寬域 AFR 標定模式 (ES415 實測 AFR vs 目標 AFR)"
-                                          IsChecked="{Binding UseExternalAfrMode}"
-                                          FontWeight="Bold" Margin="0,0,0,6"/>
-                                <DockPanel Margin="0,2">
-                                    <TextBlock Text="外部 AFR 通道:" Width="105" VerticalAlignment="Center"/>
-                                    <ComboBox ItemsSource="{Binding DaqChannels}"
-                                              SelectedValue="{Binding ExternalAfrChannelName}"
-                                              SelectedValuePath="Name"
-                                              DisplayMemberPath="FullDisplayLabel"
-                                              IsEditable="True"
-                                              FontSize="11"/>
-                                </DockPanel>
-                                <DockPanel Margin="0,4,0,2">
-                                    <TextBlock Text="目標 AFR:" Width="105" VerticalAlignment="Center"/>
-                                    <TextBox Text="{Binding TargetAfr, UpdateSourceTrigger=PropertyChanged}" Width="80" Padding="4,2" FontFamily="Consolas" HorizontalAlignment="Left"/>
-                                </DockPanel>
-                                <TextBlock Text="{Binding AutoTuneSummaryText}" FontSize="11" FontWeight="SemiBold" Foreground="#00695C" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                            </StackPanel>
+                <TabItem Header="燃油/噴嘴變更修正">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 1. 狀態提示列 -->
+                        <Border Grid.Row="0" Background="#FEF3C7" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="4" Padding="7,5" Margin="0,0,0,6">
+                            <TextBlock Text="{Binding KrkteAdvisorStatus}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
                         </Border>
 
-                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Bottom" Margin="0,6,0,0">
-                            <Button Content="✨ 一鍵套用建議修正至 KRKTE" Command="{Binding ApplyAutoTuneToKrkteCommand}" Padding="8,4" Margin="0,0,6,0" Background="#E8F5E9" FontWeight="SemiBold"/>
-                            <Button Content="清除統計" Command="{Binding ResetAutoTuneCommand}" Padding="8,4"/>
-                        </StackPanel>
+                        <!-- 2. 模式切換、目標值與穩定時間設定 -->
+                        <GroupBox Grid.Row="1" Header="燃料/噴嘴變更當量比換算設定 (KRKTE 計算輔助)" Padding="6" Margin="0,0,0,6">
+                            <StackPanel>
+                                <DockPanel Margin="0,2,0,4">
+                                    <TextBlock Text="參考修正來源：" Width="105" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    <ComboBox SelectedIndex="{Binding KrkteModeIndex}" Padding="4,2">
+                                        <ComboBoxItem Content="1. 外部寬域 AFR 感測器 (實測 AFR vs 目標 AFR)"/>
+                                        <ComboBoxItem Content="2. ECU 內部 O2 閉迴路 (fr_w 均值 vs O2 修正量目標)"/>
+                                    </ComboBox>
+                                </DockPanel>
 
-                        <DataGrid ItemsSource="{Binding AutoTuneTableView}"
-                                  AutoGenerateColumns="True"
+                                <UniformGrid Columns="2">
+                                    <DockPanel Margin="0,2,6,2">
+                                        <TextBlock Text="目標 AFR (如 14.1):" Width="115" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding KrkteTargetAfr}" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="6,2,0,2">
+                                        <TextBlock Text="O2 修正量目標:" Width="115" VerticalAlignment="Center" ToolTip="預設 1.000 (代表希望閉迴路修正歸零)"/>
+                                        <TextBox Text="{Binding KrkteTargetO2Trim}" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,2,6,2">
+                                        <TextBlock Text="穩態維持時間 (秒):" Width="115" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding KrkteHoldTimeSec}" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="6,2,0,2">
+                                        <TextBlock Text="目前 DCM KRKTE:" Width="115" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding CurrentKrkteValue, StringFormat=F6}" IsReadOnly="True" Background="#F1F5F9" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                </UniformGrid>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <!-- 3. 計算結果看板與採樣按鈕 (僅顯示建議數值供手動參考填入，不自動覆蓋) -->
+                        <Border Grid.Row="2" Background="#EFF6FF" BorderBrush="#93C5FD" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,6">
+                            <DockPanel>
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <Button Content="▶ 開始 / 暫停採樣" Command="{Binding ToggleKrkteSamplingCommand}" Padding="8,5" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
+                                    <Button Content="↺ 清除紀錄" Command="{Binding ClearKrkteSamplesCommand}" Padding="6,5"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="最新穩態建議 KRKTE：" VerticalAlignment="Center" FontSize="12"/>
+                                        <TextBlock Text="{Binding SuggestedKrkteDisplay}" FontFamily="Consolas" FontSize="16" FontWeight="Bold" Foreground="#1D4ED8"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                        <TextBlock Text="多工況綜合平均建議：" VerticalAlignment="Center" FontSize="12"/>
+                                        <TextBlock Text="{Binding AverageKrkteDisplay}" FontFamily="Consolas" FontSize="16" FontWeight="Bold" Foreground="#15803D"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <!-- 4. 各穩態工況採樣紀錄明細表 (方便比對不同轉速負荷算出的差異位置) -->
+                        <DataGrid Grid.Row="3"
+                                  ItemsSource="{Binding KrkteAdvisor.RecordedPoints}"
+                                  AutoGenerateColumns="False"
                                   IsReadOnly="True"
-                                  EnableRowVirtualization="True"
-                                  EnableColumnVirtualization="True"
-                                  VirtualizingPanel.IsVirtualizing="True"
-                                  VirtualizingPanel.VirtualizationMode="Recycling"
-                                  FontSize="10.5"
-                                  FontFamily="Consolas"/>
-                    </DockPanel>
+                                  CanUserSortColumns="False"
+                                  FontFamily="Consolas"
+                                  FontSize="11">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="時間" Binding="{Binding Timestamp}" Width="68"/>
+                                <DataGridTextColumn Header="轉速(rpm)" Binding="{Binding Rpm}" Width="75"/>
+                                <DataGridTextColumn Header="負荷(%)" Binding="{Binding LoadPct}" Width="65"/>
+                                <DataGridTextColumn Header="實測均值" Binding="{Binding MeasuredValue}" Width="72"/>
+                                <DataGridTextColumn Header="目標值" Binding="{Binding TargetValue}" Width="65"/>
+                                <DataGridTextColumn Header="偏差(%)" Binding="{Binding RatioPct, StringFormat=+0.00;-0.00;0.00}" Width="68"/>
+                                <DataGridTextColumn Header="建議 KRKTE" Binding="{Binding SuggestedKrkte, StringFormat=F6}" Width="*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
                 </TabItem>
 
                 <TabItem Header="自動基礎油量標定">

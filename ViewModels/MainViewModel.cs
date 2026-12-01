@@ -155,7 +155,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     public MapAutoCalibrator AutoCalibrator { get; } = new();
+    public KrkteAdvisorService KrkteAdvisor { get; } = new();
     public CalibrationUndoRedoService UndoRedo { get; } = new();
+
+    [ObservableProperty] private int _krkteModeIndex = 0; // 0 = 外部 AFR 模式, 1 = O2 閉迴路修正模式
+    [ObservableProperty] private double _krkteTargetAfr = 14.1;
+    [ObservableProperty] private double _krkteTargetO2Trim = 1.000;
+    [ObservableProperty] private double _krkteHoldTimeSec = 3.0;
+    [ObservableProperty] private double _currentKrkteValue;
+    [ObservableProperty] private string _suggestedKrkteDisplay = "—";
+    [ObservableProperty] private string _averageKrkteDisplay = "—";
+    [ObservableProperty] private string _krkteAdvisorStatus = "待命中：設定目標與穩定時間後按「開始 / 暫停採樣」";
+    [ObservableProperty] private bool _isKrkteSampling;
 
     public event Action<string>? MapDataUpdated;
 
@@ -561,6 +572,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     AutoFuelVisualVersion++;
             }
 
+            if (IsKrkteSampling)
+            {
+                KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+                KrkteAdvisor.TargetAfr = KrkteTargetAfr;
+                KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
+                KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
+
+                bool hasNewPoint = KrkteAdvisor.Tick(_incaLiveState, CurrentKrkteValue, measAfr, 0.2);
+                KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+                if (hasNewPoint)
+                {
+                    SuggestedKrkteDisplay = KrkteAdvisor.LatestSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
+                    AverageKrkteDisplay = KrkteAdvisor.AverageSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
+                }
+            }
+
             var snap = SimulationSnapshot.FromState(_incaLiveState);
             ApplySnapshotToUi(snap);
             ChartPointReceived?.Invoke(snap);
@@ -734,6 +761,41 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public CalibrationParameter? CalibrationMetaLookup(string name) => _target.GetParameterMetadata(name);
     public double[] ReadCurve1DForPreview(string name) => _target.ReadCurve1D(name);
     public double[,] ReadMap2DForPreview(string name) => _target.ReadMap2D(name);
+
+    private void RefreshCurrentKrkteReadout()
+    {
+        try
+        {
+            CurrentKrkteValue = _target.ReadScalar("KRKTE");
+        }
+        catch
+        {
+            CurrentKrkteValue = 0;
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleKrkteSampling()
+    {
+        RefreshCurrentKrkteReadout();
+        KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+        KrkteAdvisor.TargetAfr = KrkteTargetAfr;
+        KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
+        KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
+
+        IsKrkteSampling = !IsKrkteSampling;
+        KrkteAdvisor.IsSampling = IsKrkteSampling;
+        KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+    }
+
+    [RelayCommand]
+    private void ClearKrkteSamples()
+    {
+        KrkteAdvisor.ClearSamples();
+        SuggestedKrkteDisplay = "—";
+        AverageKrkteDisplay = "—";
+        KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+    }
 
     [RelayCommand]
     private void ToggleAutoFuelCalibration()

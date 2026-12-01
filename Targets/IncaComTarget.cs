@@ -531,21 +531,20 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     // =========================================================================
     public bool IsMeasurementRunning()
     {
-        if (!IsConnected || _experiment == null) return false;
-        try { return Convert.ToBoolean(_experiment.IsMeasurementRunning()); }
+        if (!IsConnected || _experiment is not { } exp) return false;
+        try { return Convert.ToBoolean(exp.IsMeasurementRunning()); }
         catch { return false; }
     }
 
     public bool StartIncaRecorder()
     {
-        if (!IsConnected || _experiment == null) return false;
+        if (!IsConnected || _experiment is not { } exp) return false;
         object? recObj = null;
         try
         {
-            recObj = _experiment.GetRecorder();
-            if (recObj == null) return false;
-            dynamic recorder = recObj;
-            recorder.StartRecording();
+            recObj = exp.GetRecorder();
+            if (recObj is not { } recorder) return false;
+            ((dynamic)recorder).StartRecording();
             return true;
         }
         catch
@@ -561,7 +560,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     public bool StopAndSaveIncaRecorder(string outputFolder, string baseFileName, IncaRecordFormat format, out string savedFullPath)
     {
         savedFullPath = string.Empty;
-        if (!IsConnected || _experiment == null) return false;
+        if (!IsConnected || _experiment is not { } exp) return false;
 
         object? recObj = null;
         object? measObj = null;
@@ -578,10 +577,10 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
             try
             {
-                recObj = _experiment.GetRecorder();
-                if (recObj != null)
+                recObj = exp.GetRecorder();
+                if (recObj is { } recorderObj)
                 {
-                    dynamic recorder = recObj;
+                    dynamic recorder = recorderObj;
                     recorder.StopRecording();
                     recorder.SaveRecording(savedFullPath, formatId);
                     return true;
@@ -589,10 +588,10 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             }
             catch
             {
-                measObj = _experiment.GetMeasurement();
-                if (measObj != null)
+                measObj = exp.GetMeasurement();
+                if (measObj is { } measRaw)
                 {
-                    dynamic meas = measObj;
+                    dynamic meas = measRaw;
                     meas.SaveMeasurementData(savedFullPath, formatId);
                     return true;
                 }
@@ -617,7 +616,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     public bool IsHardwareInitialized(out string detail)
     {
         detail = string.Empty;
-        if (!IsConnected || _experiment == null)
+        if (!IsConnected || _experiment is not { } exp)
         {
             detail = "尚未連線至 INCA Experiment";
             return false;
@@ -625,7 +624,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
         try
         {
-            dynamic? devices = _experiment.GetAllDevices();
+            dynamic? devices = exp.GetAllDevices();
             if (devices is not Array devArr || devArr.Length == 0)
             {
                 detail = "Experiment 中未設定任何硬體裝置";
@@ -731,7 +730,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         resolvedName = name.Trim();
         deviceName = "INCA";
         unit = "-";
-        if (!IsConnected || _experiment == null || string.IsNullOrWhiteSpace(resolvedName))
+        if (!IsConnected || _experiment is not { } exp || string.IsNullOrWhiteSpace(resolvedName))
             return false;
 
         string[] candidates = new[]
@@ -748,7 +747,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             // 1. 直接從 Experiment 頂層尋找
             foreach (string cand in candidates)
             {
-                try { elemObj = _experiment.GetMeasureElement(cand); } catch { }
+                try { elemObj = exp.GetMeasureElement(cand); } catch { }
                 if (elemObj != null)
                 {
                     resolvedName = cand;
@@ -759,7 +758,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             // 2. 若找不到，逐一掃描所有裝置 (XCP:1, CalcDev, ES650, ES415)
             if (elemObj == null)
             {
-                dynamic? devices = _experiment.GetAllDevices();
+                dynamic? devices = exp.GetAllDevices();
                 if (devices is Array devArr)
                 {
                     foreach (dynamic dev in devArr)
@@ -772,7 +771,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                             // 2a. 正確格式為 "變數名\裝置名"，例如 "fra_w\XCP:1"
                             if (!string.IsNullOrEmpty(dName))
                             {
-                                try { elemObj = _experiment.GetMeasureElement($"{cand}\\{dName}"); } catch { }
+                                try { elemObj = exp.GetMeasureElement($"{cand}\\{dName}"); } catch { }
                             }
 
                             // 2b. 直接呼叫裝置物件的 GetMeasureElement
@@ -789,20 +788,20 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                                 try
                                 {
                                     dbObj = dev.GetDatabase();
-                                    if (dbObj != null)
+                                    if (dbObj is { } dbRaw)
                                     {
-                                        dynamic dbDyn = dbObj;
+                                        dynamic dbDyn = dbRaw;
                                         dbElemObj = dbDyn.GetMeasureElement(cand);
                                         if (dbElemObj != null)
                                         {
-                                            _experiment.AddMeasureElement(dbElemObj);
+                                            exp.AddMeasureElement(dbElemObj);
                                             if (!string.IsNullOrEmpty(dName))
                                             {
-                                                try { elemObj = _experiment.GetMeasureElement($"{cand}\\{dName}"); } catch { }
+                                                try { elemObj = exp.GetMeasureElement($"{cand}\\{dName}"); } catch { }
                                             }
                                             if (elemObj == null)
                                             {
-                                                try { elemObj = _experiment.GetMeasureElement(cand); } catch { }
+                                                try { elemObj = exp.GetMeasureElement(cand); } catch { }
                                             }
                                             elemObj ??= dbElemObj;
                                             if (ReferenceEquals(elemObj, dbElemObj))
@@ -931,13 +930,13 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     public bool TryReadMeasure(string name, out double value)
     {
         value = 0.0;
-        if (!IsConnected || _experiment == null) return false;
+        if (!IsConnected || _experiment is not { } exp) return false;
 
         if (!_measElementCache.TryGetValue(name, out dynamic? elem))
         {
             try
             {
-                elem = _experiment.GetMeasureElement(name);
+                elem = exp.GetMeasureElement(name);
             }
             catch
             {
@@ -948,7 +947,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             {
                 try
                 {
-                    elem = _experiment.GetMeasureElement($"{name}\\XCP:1");
+                    elem = exp.GetMeasureElement($"{name}\\XCP:1");
                 }
                 catch
                 {
@@ -984,8 +983,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     // =========================================================================
     private dynamic GetCalibrationElement(string name)
     {
-        if (_calElementCache.TryGetValue(name, out dynamic? cached) && cached != null)
-            return cached;
+        if (_calElementCache.TryGetValue(name, out dynamic? cached) && cached is { } hit)
+            return hit;
 
         object? elem = _experiment!.GetCalibrationElement(name);
         if (elem == null)

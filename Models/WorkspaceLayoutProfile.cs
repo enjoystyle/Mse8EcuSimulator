@@ -51,4 +51,11 @@ public sealed class WorkspaceLayoutProfile
     // 4. 閉迴路溫度門檻參數
     public string O2TempParam { get; set; } = "FlMA_tLowrThdEngT_C";
     public double O2ForceTempC { get; set; } = 140.0;
+
+    // 5. 自動標定錄製存檔設定
+    public bool EnableAutoLogSave { get; set; } = false;
+    public double LogDurationSec { get; set; } = 3.0;
+    public int LogFormatIndex { get; set; } = 0; // 0=MDF4, 1=MDF3
+    public string LogFileNamePattern { get; set; } = "{Date}_{X}_{Y}";
+    public string LogOutputDirectory { get; set; } = string.Empty;
 }

@@ -289,6 +289,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
@@ -385,8 +386,34 @@
                             </StackPanel>
                         </GroupBox>
 
+                        <!-- 2.5 自動調整過程錄製存檔設定 -->
+                        <Border Grid.Row="3" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,5">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,3">
+                                    <CheckBox Content="啟用自動調整存檔 (INCA MDF / CSV)" IsChecked="{Binding AutoFuelEnableLogSave}" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <TextBlock Text="錄製時間(秒):" VerticalAlignment="Center" Margin="6,0,3,0" FontSize="11"/>
+                                        <TextBox Text="{Binding AutoFuelLogDurationSec}" Width="34" FontFamily="Consolas" Padding="3,1"/>
+                                        <TextBlock Text="格式:" VerticalAlignment="Center" Margin="6,0,3,0" FontSize="11"/>
+                                        <ComboBox SelectedIndex="{Binding AutoFuelLogFormatIndex}" Width="96" FontSize="10.5" Padding="3,1">
+                                            <ComboBoxItem Content="MDF4 (*.mf4)"/>
+                                            <ComboBoxItem Content="MDF3 (*.dat)"/>
+                                        </ComboBox>
+                                        <TextBlock Text="檔名:" VerticalAlignment="Center" Margin="6,0,3,0" FontSize="11"/>
+                                        <TextBox Text="{Binding AutoFuelLogPattern}" Width="110" FontFamily="Consolas" Padding="3,1"
+                                                 ToolTip="可用變數：{Date} 日期時間、{X} 轉速/X軸數值、{Y} 負荷/Y軸數值、{Map} 表名"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <DockPanel>
+                                    <TextBlock Text="存檔路徑:" Width="56" VerticalAlignment="Center" FontSize="11"/>
+                                    <Button DockPanel.Dock="Right" Content="📁 瀏覽..." Command="{Binding BrowseAutoFuelLogFolderCommand}" Padding="6,1" Margin="4,0,0,0" FontSize="11"/>
+                                    <TextBox Text="{Binding AutoFuelLogFolder}" FontFamily="Consolas" FontSize="10.5" Padding="3,1"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+
                         <!-- 3. 控制按鈕、兩種平滑模式與顏色圖例 -->
-                        <DockPanel Grid.Row="3" Margin="0,0,0,5">
+                        <DockPanel Grid.Row="4" Margin="0,0,0,5">
                             <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal">
                                 <Button Content="▶ 啟動/暫停" Command="{Binding ToggleAutoFuelCalibrationCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
                                 <Button Content="✔ 寫入修改" Command="{Binding ApplyAutoFuelMapEditsCommand}" ToolTip="將手動修改或貼上的數值寫入 INCA" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="SemiBold"/>
@@ -408,7 +435,7 @@
 
                         <!-- 4. 基礎油量 MAP：支援直接編輯、Ctrl+C/V 複製貼上、藍/黃/綠即時高亮 -->
                         <DataGrid x:Name="AutoFuelDataGrid"
-                                  Grid.Row="4"
+                                  Grid.Row="5"
                                   ItemsSource="{Binding AutoFuelMapView}"
                                   AutoGenerateColumns="True"
                                   AutoGeneratingColumn="OnAutoFuelGeneratingColumn"

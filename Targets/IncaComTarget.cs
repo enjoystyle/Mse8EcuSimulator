@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
@@ -8,6 +9,12 @@ using Mse8EcuSimulator.Models;
 using Mse8EcuSimulator.Parsers;
 
 namespace Mse8EcuSimulator.Targets;
+
+public enum IncaRecordFormat
+{
+    MDF3_DAT, // *.dat
+    MDF4_MF4  // *.mf4
+}
 
 public sealed record DiscoveredMeasureInfo(string Name, string DeviceName, string Unit);
 
@@ -527,6 +534,81 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         if (!IsConnected || _experiment == null) return false;
         try { return Convert.ToBoolean(_experiment.IsMeasurementRunning()); }
         catch { return false; }
+    }
+
+    public bool StartIncaRecorder()
+    {
+        if (!IsConnected || _experiment == null) return false;
+        object? recObj = null;
+        try
+        {
+            recObj = _experiment.GetRecorder();
+            if (recObj == null) return false;
+            dynamic recorder = recObj;
+            recorder.StartRecording();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(recObj);
+        }
+    }
+
+    public bool StopAndSaveIncaRecorder(string outputFolder, string baseFileName, IncaRecordFormat format, out string savedFullPath)
+    {
+        savedFullPath = string.Empty;
+        if (!IsConnected || _experiment == null) return false;
+
+        object? recObj = null;
+        object? measObj = null;
+        try
+        {
+            Directory.CreateDirectory(outputFolder);
+            string ext = format == IncaRecordFormat.MDF4_MF4 ? ".mf4" : ".dat";
+            string formatId = format == IncaRecordFormat.MDF4_MF4 ? "MDF4" : "MDF3";
+
+            if (!baseFileName.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                baseFileName += ext;
+
+            savedFullPath = Path.Combine(outputFolder, baseFileName);
+
+            try
+            {
+                recObj = _experiment.GetRecorder();
+                if (recObj != null)
+                {
+                    dynamic recorder = recObj;
+                    recorder.StopRecording();
+                    recorder.SaveRecording(savedFullPath, formatId);
+                    return true;
+                }
+            }
+            catch
+            {
+                measObj = _experiment.GetMeasurement();
+                if (measObj != null)
+                {
+                    dynamic meas = measObj;
+                    meas.SaveMeasurementData(savedFullPath, formatId);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(measObj);
+            SafeReleaseCom(recObj);
+        }
     }
 
     /// <summary>

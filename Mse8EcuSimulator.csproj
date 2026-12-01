@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 <PropertyGroup>
   <OutputType>WinExe</OutputType>
@@ -7,7 +7,13 @@
   <Nullable>enable</Nullable>
   <ImplicitUsings>enable</ImplicitUsings>
   <UseWPF>true</UseWPF>
+  <Version>1.2.0</Version>
+  <ApplicationIcon>Assets\APP.ICO</ApplicationIcon>
 </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\APP.ICO" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />

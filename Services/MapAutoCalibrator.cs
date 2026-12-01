@@ -47,6 +47,14 @@ public sealed class AutoFuelConfig
     public double LearningGain { get; set; } = 0.65;              // 每次修正比例 (0.65 = 每次修 65% 誤差，避免過衝)
     public double MaxStepChangePct { get; set; } = 5.0;           // 單次寫入最大增減幅限制 (±%)
     public double TotalMaxTrimPct { get; set; } = 25.0;           // 相對於原始基準的最大累計調整上限 (±%)
+
+    // 5. 自動調整過程錄製存檔設定
+    public bool EnableAutoLogSave { get; set; } = false;
+    public double LogDurationSec { get; set; } = 3.0;
+    public IncaRecordFormat LogFormat { get; set; } = IncaRecordFormat.MDF4_MF4;
+    public string LogFileNamePattern { get; set; } = "{Date}_{X}_{Y}";
+    public string LogOutputDirectory { get; set; } =
+        System.IO.Path.Combine(AppContext.BaseDirectory, "AutoCalLogs");
 }
 
 public sealed class MapAutoCalibrator
@@ -60,6 +68,14 @@ public sealed class MapAutoCalibrator
     private double _holdTimerSec;
     private double _afrSum;
     private int _afrSamples;
+
+    private bool _isCapturingSegment;
+    private bool _usingIncaRecorder;
+    private double _segmentElapsedSec;
+    private string _pendingDir = string.Empty;
+    private string _pendingBaseFileName = string.Empty;
+    private string _pendingSegmentFilePath = string.Empty;
+    private readonly List<string> _segmentCsvLines = new();
 
     public AutoFuelConfig Config { get; } = new();
 
@@ -102,7 +118,8 @@ public sealed class MapAutoCalibrator
         EcuState state,
         double measuredAfr,
         ICalibrationTarget target,
-        out string? updatedMapName)
+        out string? updatedMapName,
+        IReadOnlyList<DaqChannelItem>? channels = null)
     {
         updatedMapName = null;
         CurrentMeasuredAfr = measuredAfr;
@@ -120,6 +137,10 @@ public sealed class MapAutoCalibrator
         int nearestCol = FindNearestAxisIndex(fuelMeta.AxisX, state.nmot_w, out double rpmDiff);
         int nearestRow = FindNearestAxisIndex(fuelMeta.AxisY, fuelYVal, out double yDiff);
         CurrentCursorCell = (nearestRow, nearestCol);
+
+        double gridX = nearestCol < fuelMeta.AxisX.Length ? fuelMeta.AxisX[nearestCol] : nearestCol;
+        double gridY = nearestRow < fuelMeta.AxisY.Length ? fuelMeta.AxisY[nearestRow] : nearestRow;
+        TickSegmentRecording(0.2, gridX, gridY, target, channels ?? Array.Empty<DaqChannelItem>());
 
         // 1. 依據目標 Lambda MAP 換算當下目標 AFR
         double targetLambda = Config.FallbackTargetLambda;
@@ -226,6 +247,7 @@ public sealed class MapAutoCalibrator
         if (CurrentErrorPct <= posDeadband && CurrentErrorPct >= negDeadband)
         {
             _cellStates[(fuelMeta.Name, _lockedRow, _lockedCol)] = CellCalState.Completed;
+            TryStartSegmentRecording(fuelMeta, _lockedRow, _lockedCol, target, channels ?? Array.Empty<DaqChannelItem>());
             string detail = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
                 ? $"平均 fr_w Trim={CurrentErrorPct:+0.00;-0.00;0.00}%"
                 : $"實測 AFR={(_afrSum / _afrSamples):F2} / 目標={CurrentTargetAfr:F2}";
@@ -248,6 +270,7 @@ public sealed class MapAutoCalibrator
 
         // 7. 符合調整範圍：標註亮黃色 Adjusting -> 計算修正量並直接寫入 INCA MAP
         _cellStates[(fuelMeta.Name, _lockedRow, _lockedCol)] = CellCalState.Adjusting;
+        TryStartSegmentRecording(fuelMeta, _lockedRow, _lockedCol, target, channels ?? Array.Empty<DaqChannelItem>());
 
         double[,] map = target.ReadMap2D(fuelMeta.Name);
         if (_initialMapSnapshot == null || !string.Equals(_snapshotMapName, fuelMeta.Name, StringComparison.OrdinalIgnoreCase))
@@ -276,6 +299,103 @@ public sealed class MapAutoCalibrator
         StatusBanner = $"🟡 格點 {cellCoord} 符合範圍修正中：{currentVal:G5} → {newVal:G5} ({stepPct:+0.00;-0.00}%)，等待排氣穩定複驗...";
         updatedMapName = fuelMeta.Name;
         return true;
+    }
+
+    private void TryStartSegmentRecording(
+        CalibrationParameter fuelMeta, int row, int col,
+        ICalibrationTarget target, IReadOnlyList<DaqChannelItem> channels)
+    {
+        if (!Config.EnableAutoLogSave || _isCapturingSegment) return;
+
+        string dir = string.IsNullOrWhiteSpace(Config.LogOutputDirectory)
+            ? System.IO.Path.Combine(AppContext.BaseDirectory, "AutoCalLogs")
+            : Config.LogOutputDirectory.Trim();
+        System.IO.Directory.CreateDirectory(dir);
+
+        string dateStr = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        string xValStr = col < fuelMeta.AxisX.Length ? fuelMeta.AxisX[col].ToString("G5", System.Globalization.CultureInfo.InvariantCulture) : $"X{col}";
+        string yValStr = row < fuelMeta.AxisY.Length ? fuelMeta.AxisY[row].ToString("G5", System.Globalization.CultureInfo.InvariantCulture) : $"Y{row}";
+
+        string pattern = string.IsNullOrWhiteSpace(Config.LogFileNamePattern) ? "{Date}_{X}_{Y}" : Config.LogFileNamePattern.Trim();
+        string rawBase = pattern
+            .Replace("{Date}", dateStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{X}", xValStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{Y}", yValStr, StringComparison.OrdinalIgnoreCase)
+            .Replace("{Map}", fuelMeta.Name, StringComparison.OrdinalIgnoreCase);
+
+        foreach (char invalid in System.IO.Path.GetInvalidFileNameChars())
+            rawBase = rawBase.Replace(invalid, '_');
+
+        _pendingDir = dir;
+        _pendingBaseFileName = rawBase;
+        _segmentElapsedSec = 0.0;
+
+        // 若已連線至 INCA，優先調用 INCA 內建硬體時間戳 Recorder (MDF3 / MDF4)
+        if (target is IncaComTarget inca && inca.IsConnected && inca.StartIncaRecorder())
+        {
+            _usingIncaRecorder = true;
+            _isCapturingSegment = true;
+            return;
+        }
+
+        // 離線模擬或 INCA Recorder 無法啟動時，退回本機 CSV 區段錄製
+        _usingIncaRecorder = false;
+        string csvName = rawBase.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ? rawBase : rawBase + ".csv";
+        _pendingSegmentFilePath = System.IO.Path.Combine(dir, csvName);
+        _segmentCsvLines.Clear();
+
+        var activeChs = channels.Where(c => c.IsSelected).ToList();
+        var header = new List<string> { "Elapsed_s", "Grid_X", "Grid_Y", "Target_AFR", "Meas_AFR", "Error_Pct" };
+        header.AddRange(activeChs.Select(c => c.Name));
+        _segmentCsvLines.Add(string.Join(",", header));
+
+        _isCapturingSegment = true;
+    }
+
+    private void TickSegmentRecording(
+        double dtSec, double gridX, double gridY,
+        ICalibrationTarget target, IReadOnlyList<DaqChannelItem> channels)
+    {
+        if (!_isCapturingSegment) return;
+
+        if (!_usingIncaRecorder)
+        {
+            var activeChs = channels.Where(c => c.IsSelected).ToList();
+            var rowVals = new List<string>
+            {
+                _segmentElapsedSec.ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+                gridX.ToString("G5", System.Globalization.CultureInfo.InvariantCulture),
+                gridY.ToString("G5", System.Globalization.CultureInfo.InvariantCulture),
+                CurrentTargetAfr.ToString("F3", System.Globalization.CultureInfo.InvariantCulture),
+                CurrentMeasuredAfr.ToString("F3", System.Globalization.CultureInfo.InvariantCulture),
+                CurrentErrorPct.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
+            };
+            rowVals.AddRange(activeChs.Select(c => c.CurrentValue.ToString("G6", System.Globalization.CultureInfo.InvariantCulture)));
+            _segmentCsvLines.Add(string.Join(",", rowVals));
+        }
+
+        _segmentElapsedSec += dtSec;
+        if (_segmentElapsedSec >= Math.Max(0.5, Config.LogDurationSec))
+        {
+            try
+            {
+                if (_usingIncaRecorder && target is IncaComTarget inca && inca.IsConnected)
+                {
+                    inca.StopAndSaveIncaRecorder(_pendingDir, _pendingBaseFileName, Config.LogFormat, out _);
+                }
+                else
+                {
+                    System.IO.File.WriteAllLines(_pendingSegmentFilePath, _segmentCsvLines, System.Text.Encoding.UTF8);
+                }
+            }
+            catch { }
+            finally
+            {
+                _isCapturingSegment = false;
+                _usingIncaRecorder = false;
+                _segmentCsvLines.Clear();
+            }
+        }
     }
 
     /// <summary>

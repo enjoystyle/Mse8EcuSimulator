@@ -122,6 +122,38 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public DaqRecorderService DaqRecorder { get; } = new();
     public CalibrationDiffService DiffService { get; } = new();
     public AutoTuneAnalyzer AutoTune { get; } = new();
+    [ObservableProperty] private string _appWindowTitle = "INCA Tuning Assistant";
+    private string _baseAppTitle = "INCA Tuning Assistant";
+
+    [ObservableProperty] private bool _autoFuelEnableLogSave;
+    [ObservableProperty] private double _autoFuelLogDurationSec = 3.0;
+    [ObservableProperty] private int _autoFuelLogFormatIndex = 0; // 0=MDF4 (.mf4), 1=MDF3 (.dat)
+    [ObservableProperty] private string _autoFuelLogPattern = "{Date}_{X}_{Y}";
+    [ObservableProperty] private string _autoFuelLogFolder =
+        Path.Combine(AppContext.BaseDirectory, "AutoCalLogs");
+
+    [RelayCommand]
+    private void BrowseAutoFuelLogFolder()
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "選擇自動基礎油量標定存檔資料夾",
+            InitialDirectory = Directory.Exists(AutoFuelLogFolder) ? AutoFuelLogFolder : AppContext.BaseDirectory
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            AutoFuelLogFolder = dlg.FolderName;
+        }
+    }
+
+    private void InitAppTitle()
+    {
+        var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        string verText = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.0.0";
+        _baseAppTitle = $"INCA Tuning Assistant v{verText} (Design by Chien-Mun ky5244)";
+        AppWindowTitle = _baseAppTitle;
+    }
+
     public MapAutoCalibrator AutoCalibrator { get; } = new();
     public CalibrationUndoRedoService UndoRedo { get; } = new();
 
@@ -247,6 +279,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         LoadSavedCustomChannels();
         RebuildKpiChannelOptions();
 
+        InitAppTitle();
         InitKpiSlots();
 
         ApplyWatchFilter();
@@ -507,7 +540,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 string.Equals(c.Name, AutoFuelAfrChannelName, StringComparison.OrdinalIgnoreCase));
             double measAfr = afrCh != null ? afrCh.CurrentValue : (_incaLiveState.lambda_ist * AutoFuelStoichAfr);
 
-            bool needGridRefresh = AutoCalibrator.Step(_incaLiveState, measAfr, _target, out string? updatedMap);
+            bool needGridRefresh = AutoCalibrator.Step(_incaLiveState, measAfr, _target, out string? updatedMap, DaqChannels);
             AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
             AutoFuelLiveReadout =
                 $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {measAfr:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
@@ -576,7 +609,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Gain = AutoFuelGain,
             MaxStepPct = AutoFuelMaxStepPct,
             O2TempParam = O2ClosedLoopTempParam,
-            O2ForceTempC = O2ForceOpenLoopTempC
+            O2ForceTempC = O2ForceOpenLoopTempC,
+            EnableAutoLogSave = AutoFuelEnableLogSave,
+            LogDurationSec = AutoFuelLogDurationSec,
+            LogFormatIndex = AutoFuelLogFormatIndex,
+            LogFileNamePattern = AutoFuelLogPattern,
+            LogOutputDirectory = AutoFuelLogFolder
         };
 
         foreach (var slot in KpiSlots)
@@ -675,7 +713,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             AutoFuelMaxStepPct = profile.MaxStepPct;
             O2ClosedLoopTempParam = profile.O2TempParam;
             O2ForceOpenLoopTempC = profile.O2ForceTempC;
+            AutoFuelEnableLogSave = profile.EnableAutoLogSave;
+            AutoFuelLogDurationSec = profile.LogDurationSec > 0 ? profile.LogDurationSec : 3.0;
+            AutoFuelLogFormatIndex = profile.LogFormatIndex;
+            if (!string.IsNullOrWhiteSpace(profile.LogFileNamePattern))
+                AutoFuelLogPattern = profile.LogFileNamePattern;
+            if (!string.IsNullOrWhiteSpace(profile.LogOutputDirectory))
+                AutoFuelLogFolder = profile.LogOutputDirectory;
 
+            AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
             RebuildAutoFuelMapView();
             StatusMessage = $"已載入工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
         }
@@ -907,6 +953,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         cfg.MaxValidErrorPct = AutoFuelMaxErrPct;
         cfg.LearningGain = AutoFuelGain;
         cfg.MaxStepChangePct = AutoFuelMaxStepPct;
+        cfg.EnableAutoLogSave = AutoFuelEnableLogSave;
+        cfg.LogDurationSec = AutoFuelLogDurationSec;
+        cfg.LogFormat = AutoFuelLogFormatIndex == 1 ? IncaRecordFormat.MDF3_DAT : IncaRecordFormat.MDF4_MF4;
+        cfg.LogFileNamePattern = AutoFuelLogPattern;
+        cfg.LogOutputDirectory = AutoFuelLogFolder;
     }
 
     private int _autoTuneUiCounter;

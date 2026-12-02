@@ -26,6 +26,7 @@ public sealed partial class DaqChannelItem : ObservableObject
     private string _description;
 
     [ObservableProperty] private bool _isSelected;
+    [ObservableProperty] private bool _isAvailableInA2l = true;
     [ObservableProperty] private double _currentValue;
     [ObservableProperty] private double _minValue = double.NaN;
     [ObservableProperty] private double _maxValue = double.NaN;
@@ -40,6 +41,44 @@ public sealed partial class DaqChannelItem : ObservableObject
     public string DeviceName { get; set; } = "ECU";
     public string DisplayLabel => $"{Name} ({Description}) [{Unit}]";
     public string FullDisplayLabel => Name == "__NONE__" ? "（不使用）" : $"[{DeviceName}] {Name} - {Description} ({Unit})";
+
+    private double _lastValidValue = double.NaN;
+    private DateTime _lastValueChangedUtc = DateTime.MinValue;
+
+    [ObservableProperty] private string _speedBadge = "-";
+    [ObservableProperty] private string _speedBadgeColor = "#64748B";
+
+    public void UpdateValueWithTiming(double newValue, long comReadMs)
+    {
+        var now = DateTime.UtcNow;
+        bool changed = double.IsNaN(_lastValidValue) || Math.Abs(newValue - _lastValidValue) > 1e-7;
+
+        if (changed)
+        {
+            if (_lastValueChangedUtc != DateTime.MinValue)
+            {
+                double intervalMs = (now - _lastValueChangedUtc).TotalMilliseconds;
+                double hz = intervalMs > 0 ? 1000.0 / intervalMs : 0;
+                SpeedBadge = $"{comReadMs}ms ({hz:F1}Hz)";
+                SpeedBadgeColor = comReadMs > 80 ? "#DC2626" : "#15803D";
+            }
+            else
+            {
+                SpeedBadge = $"{comReadMs}ms";
+                SpeedBadgeColor = "#15803D";
+            }
+            _lastValueChangedUtc = now;
+            _lastValidValue = newValue;
+        }
+        else
+        {
+            double staleSec = _lastValueChangedUtc == DateTime.MinValue ? 0 : (now - _lastValueChangedUtc).TotalSeconds;
+            SpeedBadge = staleSec >= 2.0 ? $"靜止 {staleSec:F0}s" : $"{comReadMs}ms";
+            SpeedBadgeColor = staleSec >= 3.0 ? "#D97706" : "#64748B";
+        }
+
+        UpdateLiveSample(newValue, "✔ 線上");
+    }
 
     public void UpdateLiveSample(double val, string status)
     {
@@ -90,7 +129,7 @@ public sealed class DaqRecorderService
         Channels = new List<DaqChannelItem>
         {
             // 轉速與傳動
-            new("nmot_w", "引擎轉速", "rpm", "#1565C0", s => s.nmot_w, defaultSelected: true),
+            new("nmot_w", "引擎轉速", "rpm", "#1565C0", s => s.nmot_w),
             new("nsol_dyn_w", "動態目標怠速", "rpm", "#D32F2F", s => s.nsol_dyn_w),
             new("dn_llr_w", "怠速轉速偏差", "rpm", "#E91E63", s => s.dn_llr_w),
             new("VehV_v", "車速", "km/h", "#3949AB", s => s.VehV_v),
@@ -98,13 +137,13 @@ public sealed class DaqRecorderService
 
             // 空氣與怠速步進馬達
             new("wdkba_w", "油門開度", "%DK", "#00897B", s => s.wdkba_w),
-            new("osllst_w", "ISC 步進馬達占空比", "%", "#2E7D32", s => s.osllst_w, defaultSelected: true),
+            new("osllst_w", "ISC 步進馬達占空比", "%", "#2E7D32", s => s.osllst_w),
             new("rl_w", "引擎相對負荷", "%", "#6A1B9A", s => s.rl_w),
             new("ml_w", "總進氣質量流", "kg/h", "#00ACC1", s => s.ml_w),
             new("psxzs_w", "進氣歧管壓力", "hPa", "#546E7A", s => s.psxzs_w),
 
             // 扭力與點火路徑
-            new("zwout", "最終輸出點火角", "deg", "#E65100", s => s.zwout, defaultSelected: true),
+            new("zwout", "最終輸出點火角", "deg", "#E65100", s => s.zwout),
             new("etazwist", "實際點火效率", "-", "#FB8C00", s => s.etazwist),
             new("dzw_kr", "爆震退角量", "deg", "#B71C1C", s => s.dzw_kr),
             new("dzw_iat", "高進氣溫保護退角", "deg", "#F4511E", s => s.dzw_iat),
@@ -118,7 +157,7 @@ public sealed class DaqRecorderService
             new("tieff_w", "有效噴油脈寬", "ms", "#00695C", s => s.tieff_w),
             new("usvkl_w", "前氧感測器電壓", "V", "#AD1457", s => s.usvkl_w),
             new("lambda_ist", "實際排氣 Lambda", "-", "#880E4F", s => s.lambda_ist),
-            new("fr_w", "O2 閉環總修正", "-", "#00838F", s => s.fr_w, defaultSelected: true),
+            new("fr_w", "O2 閉環總修正", "-", "#00838F", s => s.fr_w),
             new("fri", "O2 PI 積分器 (I項)", "-", "#0097A7", s => s.fri),
             new("frp", "O2 PI 比例跳階 (P項)", "-", "#26C6DA", s => s.frp),
             new("rkukg_w", "過渡油膜補償總量", "%", "#F57F17", s => s.rkukg_w),

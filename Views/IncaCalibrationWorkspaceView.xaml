@@ -19,11 +19,35 @@
     <Grid Margin="6">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
+        <!-- 連線進度條 (僅在 IsConnectingInca == True 時顯示) -->
+        <Border Grid.Row="0"
+                Background="#EFF6FF"
+                BorderBrush="#93C5FD"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="8,4"
+                Margin="0,0,0,4"
+                Visibility="{Binding IsConnectingInca, Converter={StaticResource BoolToVis}}">
+            <DockPanel>
+                <TextBlock Text="{Binding ConnectProgressText}"
+                           DockPanel.Dock="Left"
+                           FontWeight="SemiBold"
+                           Foreground="#1E40AF"
+                           VerticalAlignment="Center"
+                           Margin="0,0,12,0"/>
+                <ProgressBar Value="{Binding ConnectProgressValue}"
+                             Minimum="0" Maximum="100"
+                             Height="14"
+                             Foreground="#2563EB"/>
+            </DockPanel>
+        </Border>
+
         <!-- 頂部：3 排 x 8 欄 (共 24 張) 自選即時數值卡片 -->
-        <ItemsControl Grid.Row="0" ItemsSource="{Binding KpiSlots}" Margin="0,0,0,4">
+        <ItemsControl Grid.Row="1" ItemsSource="{Binding KpiSlots}" Margin="0,0,0,4">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <UniformGrid Rows="3" Columns="8"/>
@@ -48,27 +72,77 @@
                             </Style>
                         </Border.Style>
                         <StackPanel>
-                            <ComboBox ItemsSource="{Binding DataContext.KpiChannelOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                            <ComboBox ItemsSource="{Binding AvailableOptionsView}"
                                       SelectedValue="{Binding SelectedChannelName}"
                                       SelectedValuePath="Name"
                                       DisplayMemberPath="FullDisplayLabel"
                                       ToolTip="{Binding Title}"
-                                      IsEditable="True"
-                                      VirtualizingPanel.IsVirtualizing="True"
-                                      VirtualizingPanel.VirtualizationMode="Recycling"
+                                      IsEditable="False"
+                                      MaxDropDownHeight="320"
+                                      DropDownOpened="KpiComboBox_DropDownOpened"
                                       FontSize="11"
                                       Padding="2,1"
                                       Margin="0,0,0,1">
-                                <ComboBox.Resources>
-                                    <Style TargetType="Popup">
-                                        <Setter Property="MinWidth" Value="280"/>
-                                    </Style>
-                                </ComboBox.Resources>
                                 <ComboBox.ItemsPanel>
                                     <ItemsPanelTemplate>
-                                        <VirtualizingStackPanel />
+                                        <VirtualizingStackPanel VirtualizationMode="Standard" />
                                     </ItemsPanelTemplate>
                                 </ComboBox.ItemsPanel>
+                                <ComboBox.Template>
+                                    <ControlTemplate TargetType="ComboBox">
+                                        <Grid>
+                                            <ToggleButton Name="ToggleButton"
+                                                          Focusable="False"
+                                                          IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                                          ClickMode="Press"
+                                                          Background="#FFFFFF"
+                                                          BorderBrush="#CBD5E1"
+                                                          BorderThickness="1"
+                                                          HorizontalContentAlignment="Stretch"
+                                                          Padding="4,2">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="14"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding SelectedDisplayLabel}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               VerticalAlignment="Center"
+                                                               FontWeight="SemiBold"/>
+                                                    <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0 Z"
+                                                          Fill="#475569" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </ToggleButton>
+
+                                            <Popup Name="Popup"
+                                                   Placement="Bottom"
+                                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                                   AllowsTransparency="True"
+                                                   Focusable="False"
+                                                   PopupAnimation="Slide">
+                                                <Border MinWidth="280"
+                                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                                        Background="#FFFFFF"
+                                                        BorderBrush="#3B82F6"
+                                                        BorderThickness="1.5"
+                                                        Padding="4">
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Top" Background="#EFF6FF" Padding="3" Margin="0,0,0,4" CornerRadius="3">
+                                                            <TextBox x:Name="PART_SearchBox"
+                                                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                                     ToolTip="輸入萬用字元過濾 (如 *nmot / ps*w)"
+                                                                     FontSize="11" Padding="3,2"/>
+                                                        </Border>
+                                                        <ScrollViewer SnapsToDevicePixels="True">
+                                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                                        </ScrollViewer>
+                                                    </DockPanel>
+                                                </Border>
+                                            </Popup>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </ComboBox.Template>
                             </ComboBox>
                             <TextBlock Text="{Binding ValueText}" FontSize="18" FontWeight="Bold" FontFamily="Consolas" Foreground="{Binding ValueForeground}" TextTrimming="CharacterEllipsis"/>
                             <TextBlock Text="{Binding SubInfoText}" FontSize="10" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
@@ -79,7 +153,7 @@
         </ItemsControl>
 
         <!-- 下方主工作區：左側標定與自動化 | 中間拖曳分隔條 | 右側多軸示波器 -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="44*" MinWidth="360"/>
                 <ColumnDefinition Width="5"/>
@@ -87,7 +161,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- 左側：MAP 標定編輯器 / Diff / 基礎油量 Auto-Tune -->
-            <TabControl Grid.Column="0">
+            <TabControl Grid.Column="0" SelectedIndex="{Binding SelectedWorkspaceTabIndex}">
                 <TabItem Header="MAP / Scalar 標定">
                     <Grid Margin="6">
                         <Grid.RowDefinitions>
@@ -387,7 +461,7 @@
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
                                         <TextBlock Text="AFR通道:" Width="56" VerticalAlignment="Center"/>
-                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelAfrChannelName}" SelectedValuePath="Name" DisplayMemberPath="Name" IsEditable="True" Padding="2,1"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelAfrChannelName}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelAfrChannelName, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,0,1">
                                         <TextBlock Text="Stoich:" Width="44" VerticalAlignment="Center"/>
@@ -535,7 +609,15 @@
                         <ColumnDefinition Width="265"/>
                     </Grid.ColumnDefinitions>
 
-                    <sp:WpfPlot x:Name="IncaPlotDaq" Grid.Column="0"/>
+                    <DockPanel Grid.Column="0">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                            <Button Content="{Binding ScopeToggleLabel}"
+                                    Command="{Binding ToggleScopeChartCommand}"
+                                    Padding="8,2" Margin="0,0,6,0" Background="#E0F2FE" FontWeight="SemiBold"/>
+                            <TextBlock Text="預設關閉波形渲染以節省效能，需要時點擊開啟" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B"/>
+                        </DockPanel>
+                        <sp:WpfPlot x:Name="IncaPlotDaq"/>
+                    </DockPanel>
 
                     <DockPanel Grid.Column="1" Margin="6,0,0,0">
                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4">
@@ -579,10 +661,21 @@
                                 <Button Content="↺ 極值" Command="{Binding ResetWatchMinMaxCommand}" Padding="3,3" Margin="2,0,0,0"/>
                             </UniformGrid>
                         </StackPanel>
-                        <ListBox ItemsSource="{Binding FilteredDaqChannels}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox ItemsSource="{Binding FilteredDaqChannels}"
+                                 HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <Border BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="2,3">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsAvailableInA2l}" Value="False">
+                                                        <Setter Property="Opacity" Value="0.45"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
                                         <Border.ContextMenu>
                                             <ContextMenu>
                                                 <MenuItem Header="✏ 修改中文說明..." Click="OnEditChannelDescriptionClick"/>
@@ -592,31 +685,74 @@
                                             </ContextMenu>
                                         </Border.ContextMenu>
                                         <StackPanel>
-                                            <DockPanel>
-                                                <Button DockPanel.Dock="Right"
+                                            <!-- 第一行：固定對齊兩格 (左格: 名稱 | 右格: 固定寬度數值 | 刪除鈕) -->
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="76"/>
+                                                    <ColumnDefinition Width="22"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <Border Grid.Column="0" BorderBrush="#CBD5E1" BorderThickness="0,0,1,0" Padding="0,0,6,0">
+                                                    <CheckBox IsChecked="{Binding IsSelected}"
+                                                              IsEnabled="{Binding IsAvailableInA2l}"
+                                                              ToolTip="{Binding FullDisplayLabel}"
+                                                              VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontFamily="Consolas"
+                                                                   FontSize="11.5"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </CheckBox>
+                                                </Border>
+
+                                                <Border Grid.Column="1"
+                                                        Background="#F8FAFC"
+                                                        Padding="4,1"
+                                                        Margin="4,0,2,0">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding CurrentValue, StringFormat=G5}"
+                                                                   FontFamily="Consolas"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="#0F172A"
+                                                                   HorizontalAlignment="Right"/>
+                                                        <TextBlock Text="{Binding SpeedBadge}"
+                                                                   FontFamily="Consolas"
+                                                                   FontSize="9"
+                                                                   Foreground="{Binding SpeedBadgeColor}"
+                                                                   HorizontalAlignment="Right"/>
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <Button Grid.Column="2"
                                                         Content="✕"
                                                         ToolTip="刪除此監控變數"
                                                         Command="{Binding DataContext.RemoveWatchChannelCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                         CommandParameter="{Binding}"
-                                                        Background="Transparent" BorderThickness="0" Foreground="#DC2626" FontWeight="Bold"
-                                                        Padding="4,0" Margin="4,0,0,0" Cursor="Hand"/>
-                                                <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentValue, StringFormat=G5}" FontFamily="Consolas" FontSize="11" Foreground="#334155" VerticalAlignment="Center"/>
-                                                <CheckBox IsChecked="{Binding IsSelected}" ToolTip="{Binding FullDisplayLabel}" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Name}" FontFamily="Consolas" FontSize="11.5"/>
-                                                </CheckBox>
-                                            </DockPanel>
-                                            <StackPanel Orientation="Horizontal" Margin="18,2,0,0" Visibility="{Binding IsSelected, Converter={StaticResource BoolToVis}}">
-                                                <ComboBox SelectedIndex="{Binding AxisGroupIndex}" Width="54" FontSize="10" Padding="2,0" ToolTip="指定 Y 軸群組">
+                                                        Background="Transparent"
+                                                        BorderThickness="0"
+                                                        Foreground="#DC2626"
+                                                        FontWeight="Bold"
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        Cursor="Hand"/>
+                                            </Grid>
+
+                                            <!-- 第二行：僅在打勾 (IsSelected == True) 時才展開 Y 軸設定 -->
+                                            <StackPanel Orientation="Horizontal"
+                                                        Margin="18,3,0,0"
+                                                        Visibility="{Binding IsSelected, Converter={StaticResource BoolToVis}}">
+                                                <ComboBox SelectedIndex="{Binding AxisGroupIndex}" Width="56" FontSize="10" Padding="2,0" ToolTip="指定 Y 軸群組">
                                                     <ComboBoxItem Content="自動"/>
-                                                    <ComboBoxItem Content="L1"/>
-                                                    <ComboBoxItem Content="R1"/>
-                                                    <ComboBoxItem Content="L2"/>
-                                                    <ComboBoxItem Content="R2"/>
+                                                    <ComboBoxItem Content="左軸1"/>
+                                                    <ComboBoxItem Content="右軸1"/>
+                                                    <ComboBoxItem Content="左軸2"/>
+                                                    <ComboBoxItem Content="右軸2"/>
                                                 </ComboBox>
-                                                <TextBlock Text="Min:" FontSize="10" Foreground="#64748B" VerticalAlignment="Center" Margin="4,0,2,0"/>
-                                                <TextBox Text="{Binding YMinText, UpdateSourceTrigger=PropertyChanged}" Width="46" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
-                                                <TextBlock Text="Max:" FontSize="10" Foreground="#64748B" VerticalAlignment="Center" Margin="4,0,2,0"/>
-                                                <TextBox Text="{Binding YMaxText, UpdateSourceTrigger=PropertyChanged}" Width="46" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
+                                                <TextBlock Text=" Min:" FontSize="10" VerticalAlignment="Center" Foreground="#64748B"/>
+                                                <TextBox Text="{Binding YMinText, UpdateSourceTrigger=LostFocus}" Width="38" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
+                                                <TextBlock Text=" Max:" FontSize="10" VerticalAlignment="Center" Foreground="#64748B"/>
+                                                <TextBox Text="{Binding YMaxText, UpdateSourceTrigger=LostFocus}" Width="38" FontSize="10" FontFamily="Consolas" Padding="2,0" ToolTip="留空自動縮放"/>
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>

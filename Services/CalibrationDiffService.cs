@@ -33,6 +33,8 @@ public sealed class CalibrationDiffService
         public double[,]? Values2D { get; init; }
     }
 
+    public void Clear() => _baselines.Clear();
+
     /// <summary>
     /// 擷取目前整份 CalibrationData 作為「原始載入基準」。
     /// </summary>
@@ -62,6 +64,23 @@ public sealed class CalibrationDiffService
             Values1D = p.Values1D.Length > 0 ? (double[])p.Values1D.Clone() : null,
             Values2D = p.Values2D.Length > 0 ? (double[,])p.Values2D.Clone() : null
         };
+    }
+
+    /// <summary>
+    /// 檢查該參數是否已有對應維度的有效比對基準（避免首次從 INCA 讀入實車數值前誤判為已修改）。
+    /// </summary>
+    public bool HasPopulatedBaseline(CalibrationParameter p)
+    {
+        if (!_baselines.TryGetValue(p.Name, out var b))
+            return false;
+
+        if (p.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+            return b.Values2D != null && b.Values2D.GetLength(0) == p.Values2D.GetLength(0) && b.Values2D.GetLength(1) == p.Values2D.GetLength(1);
+
+        if (p.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie or DcmBlockKind.Festwerteblock)
+            return b.Values1D != null && b.Values1D.Length == p.Values1D.Length;
+
+        return !double.IsNaN(b.Scalar);
     }
 
     public bool IsScalarModified(CalibrationParameter p)

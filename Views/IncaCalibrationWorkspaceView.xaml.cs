@@ -49,6 +49,15 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         RefreshPreviewWindow(paramName);
     }
 
+    private void KpiComboBox_DropDownOpened(object? sender, EventArgs e)
+    {
+        if (sender is ComboBox cb && cb.Template.FindName("PART_SearchBox", cb) is TextBox tb)
+        {
+            tb.Focus();
+            tb.SelectAll();
+        }
+    }
+
     private void OnShowMapCurveChartClick(object sender, RoutedEventArgs e)
     {
         if (_vm == null) return;
@@ -88,7 +97,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnChartPointReceived(SimulationSnapshot s)
     {
-        if (_vm == null || !_vm.IsIncaOnlineMode) return;
+        if (_vm == null || !_vm.IsIncaOnlineMode || !_vm.IsScopeChartEnabled) return;
         RefreshDaqPlot(s.TimeSec);
     }
 
@@ -100,7 +109,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void RefreshDaqPlot(double currentTimeSec)
     {
-        if (_vm == null) return;
+        if (_vm == null || !_vm.IsScopeChartEnabled) return;
 
         var selected = _vm.DaqChannels.Where(c => c.IsSelected).ToList();
         IncaPlotDaq.Plot.Clear();

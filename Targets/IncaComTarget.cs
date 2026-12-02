@@ -7,6 +7,7 @@ using System.Runtime.Versioning;
 using System.Threading;
 using Mse8EcuSimulator.Models;
 using Mse8EcuSimulator.Parsers;
+using Mse8EcuSimulator.Services;
 
 namespace Mse8EcuSimulator.Targets;
 
@@ -35,6 +36,10 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     private readonly CalibrationData _localMirror;
     private readonly Dictionary<string, dynamic> _calElementCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, dynamic?> _measElementCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _cleanNameToIncaFullName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _missingElements = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _failCount = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _slowSkipCounter = new(StringComparer.OrdinalIgnoreCase);
 
     private dynamic? _inca;
     private dynamic? _experiment;
@@ -42,6 +47,10 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public string TargetName => IsConnected ? $"INCA Online ({ExperimentName})" : "INCA Online (未連線)";
     public bool IsConnected { get; private set; }
+    public bool IsMeasuring { get; private set; }
+    public bool IsMonitoring { get; set; }
+    public bool IsIncaRecording { get; private set; }
+    public string LastReadError { get; private set; } = string.Empty;
 
     public string ExperimentName { get; private set; } = string.Empty;
     public string WorkspaceName { get; private set; } = string.Empty;
@@ -125,6 +134,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             }
 
             IsConnected = true;
+            IsMeasuring = IsMeasurementRunning();
+            _missingElements.Clear();
             string devSummary = DeviceNames.Count > 0 ? string.Join(", ", DeviceNames) : "未偵測到裝置";
             return $"已連線 INCA Experiment: {ExperimentName} | Devices: {devSummary}";
         }
@@ -135,9 +146,164 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
+    public void MarkChannelAsMissing(string name)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+            _missingElements.Add(name.Trim());
+    }
+
+    public bool IsChannelMissing(string name) => _missingElements.Contains(name.Trim());
+
+    public void ResetElementCaches()
+    {
+        foreach (var item in _measElementCache.Values)
+            SafeReleaseCom(item);
+        _measElementCache.Clear();
+        _missingElements.Clear();
+        _failCount.Clear();
+        _slowSkipCounter.Clear();
+        LastReadError = string.Empty;
+    }
+
+    /// <summary>偵測 INCA 硬體連線 (ECU)、量測與錄影狀態。</summary>
+    public (bool IsEcuConnected, bool IsMeasuring, bool IsRecording, string StatusSummary) GetIncaLiveStatus()
+    {
+        if (!IsConnected || _experiment is not { } exp)
+            return (false, false, false, "INCA 未連線");
+
+        bool ecuConnected = false;
+        bool isMeasuring = false;
+        bool isRecording = false;
+        string ecuDetail = "ECU 未連線";
+
+        try { isMeasuring = Convert.ToBoolean(exp.IsMeasurementRunning()); } catch { }
+        dynamic? recorder = null;
+        try
+        {
+            recorder = exp.GetRecorder();
+            if (recorder != null)
+                isRecording = Convert.ToBoolean(recorder.IsRecording());
+        }
+        catch { }
+        finally { SafeReleaseCom(recorder); }
+
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (object? item in devArr)
+                {
+                    if (item == null) continue;
+                    dynamic dev = item;
+                    try
+                    {
+                        string dName = "";
+                        try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+                        if (dName.Equals("CalcDev", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        // 1. 檢查裝置是否已開啟/連線 (INCA 7.x 裝置物件支援 IsOpen / GetActivePage / GetCurrentPage)
+                        bool devOnline = false;
+                        try { devOnline = Convert.ToBoolean(dev.IsOpen()); } catch { }
+                        if (!devOnline)
+                        {
+                            object? curPage = null;
+                            try { curPage = dev.GetCurrentPage(); devOnline = curPage != null; } catch { }
+                            finally { SafeReleaseCom(curPage); }
+                        }
+                        if (!devOnline)
+                        {
+                            object? actPage = null;
+                            try { actPage = dev.GetActivePage(); devOnline = actPage != null; } catch { }
+                            finally { SafeReleaseCom(actPage); }
+                        }
+                        if (!devOnline)
+                        {
+                            try { devOnline = Convert.ToBoolean(dev.IsHardwareInitialized()); } catch { }
+                        }
+                        if (!devOnline && _calElementCache.Count > 0)
+                        {
+                            devOnline = true;
+                        }
+
+                        if (devOnline || isMeasuring)
+                        {
+                            ecuConnected = true;
+                            ecuDetail = string.IsNullOrEmpty(dName) ? "XCP-1 已連線" : $"{dName} 已連線";
+                            break;
+                        }
+                    }
+                    finally
+                    {
+                        SafeReleaseCom(item);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally { SafeReleaseCom(devices); }
+
+        // 保底判定：只要 INCA 已經在量測運行中，或已成功快取過量測/標定元素，代表硬體已就緒
+        if (!ecuConnected && (isMeasuring || _measElementCache.Count > 0))
+        {
+            ecuConnected = true;
+            ecuDetail = "XCP-1 已連線";
+        }
+        else if (!ecuConnected && _calElementCache.Count > 0)
+        {
+            object? testVal = null;
+            try
+            {
+                foreach (var cal in _calElementCache.Values)
+                {
+                    testVal = cal.GetValue();
+                    if (testVal != null)
+                    {
+                        ecuConnected = true;
+                        ecuDetail = "XCP-1 已連線";
+                        break;
+                    }
+                }
+            }
+            catch { }
+            finally { SafeReleaseCom(testVal); }
+        }
+
+        string mTag = isMeasuring ? "量測中" : "停止";
+        string rTag = isRecording ? "🔴錄影中" : "待機";
+        return (ecuConnected, isMeasuring, isRecording, $"ECU: {ecuDetail} | 量測: {mTag} | 錄製: {rTag}");
+    }
+
+    /// <summary>由本程式直接觸發 INCA 初始化並連線至 ECU (等同 INCA 的 Hardware Init)。</summary>
+    public bool TryInitializeIncaHardware(out string message)
+    {
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        try
+        {
+            exp.InitializeHardware();
+            message = "已通知 INCA 完成硬體初始化 (ECU 已連線)。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"INCA 連線 ECU 失敗（請確認車輛電門已開且 ES582 接線正常）：{ex.Message}";
+            return false;
+        }
+    }
+
     public void Disconnect()
     {
         IsConnected = false;
+        IsMeasuring = false;
+        IsMonitoring = false;
+        IsIncaRecording = false;
         ExperimentName = string.Empty;
         WorkspaceName = string.Empty;
         DeviceNames.Clear();
@@ -276,6 +442,501 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         {
             SafeReleaseCom(calObj);
         }
+    }
+
+    /// <summary>從 INCA 元件或本機 A2L/DCM 快取讀取真實 X/Y 軸物理座標。</summary>
+    private static double[] ResolveMapAxisCoordinates(dynamic calElement, dynamic valObj, bool isXAxis, int expectedSize, double[]? fallbackLocalAxis)
+    {
+        if (expectedSize <= 0) return Array.Empty<double>();
+
+        // 1. 優先使用已從本機 .DCM 或 .A2L 解析出的真實物理座標軸（100% 準確且零 COM 開銷）
+        if (fallbackLocalAxis != null && fallbackLocalAxis.Length == expectedSize &&
+            !IsDefaultZeroBasedIndex(fallbackLocalAxis))
+        {
+            return fallbackLocalAxis;
+        }
+
+        // 2. INCA 7.x TwoDimTable 標準軸讀取 (STD_AXIS)：valObj.GetXDistribution() / GetYDistribution()
+        dynamic? distObj = null;
+        try
+        {
+            distObj = isXAxis ? valObj.GetXDistribution() : valObj.GetYDistribution();
+            double[] arr = ExtractAxisDoubles(distObj, expectedSize);
+            if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+                return arr;
+        }
+        catch { }
+        finally { SafeReleaseCom(distObj); }
+
+        // 2b. 讀取共用群組軸 (COM_AXIS)：透過 calElement 取得軸元件本身 (例如 SNM16... 共享轉速軸)
+        string[] axisElMethods = isXAxis
+            ? new[] { "GetXAxis", "GetXDistribution", "GetXAxisElement" }
+            : new[] { "GetYAxis", "GetYDistribution", "GetYAxisElement" };
+
+        foreach (string mName in axisElMethods)
+        {
+            dynamic? axisEl = null;
+            dynamic? axisVal = null;
+            try
+            {
+                axisEl = calElement.GetType().InvokeMember(
+                    mName, System.Reflection.BindingFlags.InvokeMethod, null, calElement, null);
+                if (axisEl == null) continue;
+
+                axisVal = axisEl.GetValue();
+                double[] arr = ExtractAxisDoubles(axisVal, expectedSize);
+                if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+                    return arr;
+            }
+            catch { }
+            finally
+            {
+                SafeReleaseCom(axisVal);
+                SafeReleaseCom(axisEl);
+            }
+        }
+
+        // 2c. 針對 1D Curve (OneDimTable)，軸方法名稱為 GetDistribution()
+        if (isXAxis)
+        {
+            dynamic? dist1D = null;
+            try
+            {
+                dist1D = valObj.GetDistribution();
+                double[] arr = ExtractAxisDoubles(dist1D, expectedSize);
+                if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+                    return arr;
+            }
+            catch { }
+            finally { SafeReleaseCom(dist1D); }
+        }
+
+        // 2d. 嘗試 INCA 7.x COM-API 常見的軸陣列簽章
+        string[] methodNames = isXAxis
+            ? new[] { "GetXAxisValues", "GetXAxisDoublePhysValues", "GetXDistributionValues" }
+            : new[] { "GetYAxisValues", "GetYAxisDoublePhysValues", "GetYDistributionValues" };
+
+        foreach (string mName in methodNames)
+        {
+            try
+            {
+                object? raw = valObj.GetType().InvokeMember(
+                    mName,
+                    System.Reflection.BindingFlags.InvokeMethod,
+                    null, valObj, null);
+
+                if (raw is Array arr && arr.Length == expectedSize)
+                {
+                    var res = new double[expectedSize];
+                    for (int i = 0; i < expectedSize; i++)
+                        res[i] = Convert.ToDouble(arr.GetValue(i));
+                    if (!IsDefaultZeroBasedIndex(res))
+                        return res;
+                }
+            }
+            catch { }
+        }
+
+        return fallbackLocalAxis != null && fallbackLocalAxis.Length == expectedSize
+            ? fallbackLocalAxis
+            : BuildSequentialAxis(expectedSize);
+    }
+
+    private static double[] ExtractAxisDoubles(dynamic? obj, int expectedSize)
+    {
+        if (obj == null) return Array.Empty<double>();
+
+        // 方式 A：一次取陣列 GetDoublePhysValues() / GetValues()
+        foreach (string mName in new[] { "GetDoublePhysValues", "GetValues" })
+        {
+            try
+            {
+                object? raw = obj.GetType().InvokeMember(
+                    mName, System.Reflection.BindingFlags.InvokeMethod, null, obj, null);
+                if (raw is Array arr && arr.Length == expectedSize)
+                {
+                    var res = new double[expectedSize];
+                    for (int i = 0; i < expectedSize; i++)
+                        res[i] = Convert.ToDouble(arr.GetValue(i));
+                    return res;
+                }
+            }
+            catch { }
+        }
+
+        // 方式 B：逐格取 GetValueAt(i) / GetDoublePhysValueAt(i)
+        foreach (string mName in new[] { "GetValueAt", "GetDoublePhysValueAt" })
+        {
+            try
+            {
+                var res = new double[expectedSize];
+                for (int i = 0; i < expectedSize; i++)
+                {
+                    object? v = obj.GetType().InvokeMember(
+                        mName, System.Reflection.BindingFlags.InvokeMethod, null, obj, new object[] { i });
+                    res[i] = Convert.ToDouble(v);
+                }
+                return res;
+            }
+            catch { }
+        }
+
+        return Array.Empty<double>();
+    }
+
+    private static bool IsDefaultZeroBasedIndex(double[] arr)
+    {
+        if (arr.Length <= 1) return true;
+        for (int i = 0; i < arr.Length; i++)
+        {
+            if (Math.Abs(arr[i] - i) > 1e-6) return false;
+        }
+        return true;
+    }
+
+    private static double[] BuildSequentialAxis(int size)
+    {
+        var arr = new double[size];
+        for (int i = 0; i < size; i++) arr[i] = i;
+        return arr;
+    }
+
+    /// <summary>
+    /// 直接從 INCA Working Page 同步單一標定參數的真實維度、X/Y 座標軸與數值，不依賴本機 DCM 是否已載入。
+    /// </summary>
+    public bool TrySyncParameterFromInca(CalibrationParameter param, out string info)
+    {
+        info = string.Empty;
+        if (!IsConnected || _experiment is not { } exp || param == null)
+            return false;
+
+        object? elObj = null;
+        object? valRaw = null;
+        try
+        {
+            try { elObj = exp.GetCalibrationElement(param.Name); } catch { }
+            if (elObj == null && !param.Name.Contains('\\'))
+            {
+                try { elObj = exp.GetCalibrationElement($"{param.Name}\\XCP:1"); } catch { }
+            }
+            if (elObj is not { } validEl)
+                return false;
+
+            dynamic el = validEl;
+            valRaw = el.GetValue();
+            if (valRaw is not { } validVal)
+                return false;
+            dynamic valObj = validVal;
+
+            // 動態偵測實際維度 (不再依賴枚舉時的字串猜測)
+            int xSize = 0, ySize = 0;
+            try { xSize = Convert.ToInt32(valObj.GetXSize()); } catch { }
+            try { ySize = Convert.ToInt32(valObj.GetYSize()); } catch { }
+
+            if (xSize > 1 && ySize > 1)
+            {
+                param.Kind = DcmBlockKind.Kennfeld;
+                try
+                {
+                    double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+                    double[] newY = ResolveMapAxisCoordinates(el, valObj, false, ySize, param.AxisY);
+                    double[,] newMap = new double[ySize, xSize];
+
+                    for (int y = 0; y < ySize; y++)
+                        for (int x = 0; x < xSize; x++)
+                            newMap[y, x] = Convert.ToDouble(valObj.GetValueAt(x, y));
+
+                    param.AxisX = newX;
+                    param.AxisY = newY;
+                    param.Values2D = newMap;
+                    param.SizeX = xSize;
+                    param.SizeY = ySize;
+                }
+                catch
+                {
+                    object raw = ExtractRawValue(valObj);
+                    double[,] newMap = ConvertTo2DArray(raw, TransposeMap2D);
+                    int rY = newMap.GetLength(0);
+                    int rX = newMap.GetLength(1);
+                    param.Values2D = newMap;
+                    param.SizeY = rY;
+                    param.SizeX = rX;
+                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, rX, param.AxisX);
+                    param.AxisY = ResolveMapAxisCoordinates(el, valObj, false, rY, param.AxisY);
+                }
+                info = $"MAP [{param.SizeY}×{param.SizeX}]";
+                return true;
+            }
+            else if (xSize > 1)
+            {
+                param.Kind = DcmBlockKind.Kennlinie;
+                try
+                {
+                    double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+                    double[] newVal = new double[xSize];
+                    for (int x = 0; x < xSize; x++)
+                        newVal[x] = Convert.ToDouble(valObj.GetValueAt(x));
+
+                    param.AxisX = newX;
+                    param.Values1D = newVal;
+                    param.SizeX = xSize;
+                    param.SizeY = 0;
+                }
+                catch
+                {
+                    object raw = ExtractRawValue(valObj);
+                    double[] newVal = ConvertTo1DArray(raw);
+                    param.Values1D = newVal;
+                    param.SizeX = newVal.Length;
+                    param.SizeY = 0;
+                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, newVal.Length, param.AxisX);
+                }
+                info = $"Curve [{param.SizeX}]";
+                return true;
+            }
+            else
+            {
+                object raw = ExtractRawValue(valObj);
+                if (raw is Array rawArr && rawArr.Rank == 2)
+                {
+                    param.Kind = DcmBlockKind.Kennfeld;
+                    double[,] newMap = ConvertTo2DArray(raw, TransposeMap2D);
+                    int rY = newMap.GetLength(0);
+                    int rX = newMap.GetLength(1);
+                    param.Values2D = newMap;
+                    param.SizeY = rY;
+                    param.SizeX = rX;
+                    if (param.AxisX.Length != rX)
+                    {
+                        param.AxisX = new double[rX];
+                        for (int i = 0; i < rX; i++) param.AxisX[i] = i;
+                    }
+                    if (param.AxisY.Length != rY)
+                    {
+                        param.AxisY = new double[rY];
+                        for (int i = 0; i < rY; i++) param.AxisY[i] = i;
+                    }
+                    info = $"MAP [{param.SizeY}×{param.SizeX}]";
+                    return true;
+                }
+                else if (raw is Array rawArr1 && rawArr1.Rank == 1 && rawArr1.Length > 1)
+                {
+                    param.Kind = DcmBlockKind.Kennlinie;
+                    double[] newVal = ConvertTo1DArray(raw);
+                    param.Values1D = newVal;
+                    param.SizeX = newVal.Length;
+                    param.SizeY = 0;
+                    if (param.AxisX.Length != newVal.Length)
+                    {
+                        param.AxisX = new double[newVal.Length];
+                        for (int i = 0; i < newVal.Length; i++) param.AxisX[i] = i;
+                    }
+                    info = $"Curve [{param.SizeX}]";
+                    return true;
+                }
+
+                param.Kind = DcmBlockKind.Festwert;
+                param.SizeX = 0;
+                param.SizeY = 0;
+                param.ScalarValue = Convert.ToDouble(raw);
+                info = $"Scalar = {param.ScalarValue:G6}";
+                return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(valRaw);
+            SafeReleaseCom(elObj);
+        }
+    }
+
+    /// <summary>
+    /// 直接從目前開啟的 INCA Experiment 枚舉所有真實標定參數 (無需手動選取 DCM/A2L)。
+    /// </summary>
+    public List<CalibrationParameter> FetchAllCalibrationMetadataFromInca(out string datasetInfo)
+    {
+        var result = new List<CalibrationParameter>();
+        datasetInfo = string.Empty;
+        if (!IsConnected || _experiment is not { } exp) return result;
+
+        dynamic? devices = null;
+        dynamic? calElements = null;
+        try
+        {
+            try
+            {
+                devices = exp.GetAllDevices();
+                if (devices is Array devArr && devArr.Length > 0)
+                {
+                    dynamic? firstDev = devArr.GetValue(0);
+                    if (firstDev != null)
+                    {
+                        try
+                        {
+                            string pName = Convert.ToString(firstDev.GetProject()?.GetName()) ?? "";
+                            string dName = Convert.ToString(firstDev.GetDataset()?.GetName()) ?? "";
+                            datasetInfo = $"{pName} / {dName}".Trim(' ', '/');
+                        }
+                        finally
+                        {
+                            SafeReleaseCom(firstDev);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                SafeReleaseCom(devices);
+                devices = null;
+            }
+
+            calElements = exp.GetAllCalibrationElements();
+            if (calElements is Array arr)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var zhMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (object? item in arr)
+                {
+                    if (item == null) continue;
+                    dynamic el = item;
+                    try
+                    {
+                        string fullName = Convert.ToString(el.GetName()) ?? "";
+                        if (string.IsNullOrWhiteSpace(fullName)) continue;
+
+                        int slashIdx = fullName.IndexOf('\\');
+                        string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
+                        if (!seen.Add(cleanName)) continue;
+
+                        string comment = "";
+                        try { comment = Convert.ToString(el.GetComment()) ?? ""; } catch { }
+
+                        string typeStr = "";
+                        try { typeStr = Convert.ToString(el.GetType()) ?? ""; } catch { }
+
+                        DcmBlockKind kind = DcmBlockKind.Festwert;
+                        if (typeStr.Contains("2D", StringComparison.OrdinalIgnoreCase) ||
+                            typeStr.Contains("MAP", StringComparison.OrdinalIgnoreCase) ||
+                            typeStr.Contains("KENNFELD", StringComparison.OrdinalIgnoreCase))
+                        {
+                            kind = DcmBlockKind.Kennfeld;
+                        }
+                        else if (typeStr.Contains("1D", StringComparison.OrdinalIgnoreCase) ||
+                                 typeStr.Contains("CURVE", StringComparison.OrdinalIgnoreCase) ||
+                                 typeStr.Contains("KENNLINIE", StringComparison.OrdinalIgnoreCase))
+                        {
+                            kind = DcmBlockKind.Kennlinie;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(comment))
+                            zhMap[cleanName] = comment;
+
+                        result.Add(new CalibrationParameter
+                        {
+                            Name = cleanName,
+                            Kind = kind,
+                            LongName = comment
+                        });
+                    }
+                    catch { }
+                    finally
+                    {
+                        SafeReleaseCom(item);
+                    }
+                }
+
+                if (zhMap.Count > 0)
+                    EcuVariableChineseDictionary.RegisterBulkA2lDescriptions(zhMap);
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(calElements);
+            SafeReleaseCom(devices);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// 直接從目前開啟的 INCA Experiment 枚舉所有真實量測訊號 (DAQ / Measure Elements)。
+    /// </summary>
+    public List<(string Name, string DeviceName, string Unit, string Comment)> FetchAllMeasureMetadataFromInca()
+    {
+        var result = new List<(string Name, string DeviceName, string Unit, string Comment)>();
+        _cleanNameToIncaFullName.Clear();
+        ResetElementCaches();
+
+        if (!IsConnected || _experiment is not { } exp) return result;
+
+        dynamic? measElements = null;
+        try
+        {
+            measElements = exp.GetAllMeasureElements();
+            if (measElements is Array arr)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var zhMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (object? item in arr)
+                {
+                    if (item == null) continue;
+                    dynamic el = item;
+                    try
+                    {
+                        string fullName = Convert.ToString(el.GetName()) ?? "";
+                        if (string.IsNullOrWhiteSpace(fullName)) continue;
+
+                        int slashIdx = fullName.IndexOf('\\');
+                        string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
+                        string devName = slashIdx > 0 ? fullName[(slashIdx + 1)..].Trim() : "ECU";
+
+                        // 記錄對照：若有多個裝置含同名變數，優先保留 XCP 裝置路徑
+                        if (!_cleanNameToIncaFullName.ContainsKey(cleanName) ||
+                            fullName.Contains("XCP", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _cleanNameToIncaFullName[cleanName] = fullName;
+                        }
+                        _cleanNameToIncaFullName[fullName] = fullName;
+
+                        if (!seen.Add(cleanName)) continue;
+
+                        string unit = "";
+                        try { unit = Convert.ToString(el.GetUnit()) ?? ""; } catch { }
+
+                        string comment = "";
+                        try { comment = Convert.ToString(el.GetComment()) ?? ""; } catch { }
+
+                        if (!string.IsNullOrWhiteSpace(comment))
+                            zhMap[cleanName] = comment;
+
+                        result.Add((cleanName, devName, unit, comment));
+                    }
+                    catch { }
+                    finally
+                    {
+                        SafeReleaseCom(item);
+                    }
+                }
+
+                if (zhMap.Count > 0)
+                    EcuVariableChineseDictionary.RegisterBulkA2lDescriptions(zhMap);
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(measElements);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -671,55 +1332,302 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
-    public void StartMeasurement()
+    /// <summary>僅在 INCA 尚未啟動量測時，由使用者主動觸發 INCA StartMeasurement。</summary>
+    public bool TryTriggerIncaHardwareMeasure(out string message)
     {
-        EnsureConnected();
-        if (IsMeasurementRunning()) return;
-
-        // 1. 預檢：若 ES582 / XCP 尚未初始化連線，直接阻擋，絕不呼叫阻塞式的 _experiment.StartMeasurement()
-        if (!IsHardwareInitialized(out string hwDetail))
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
         {
-            throw new InvalidOperationException(
-                $"偵測到硬體尚未連線（{hwDetail}），已取消啟動量測以避免 INCA 凍結。\n\n" +
-                $"請先在 INCA 確認 ES582 已連接並完成硬體初始化（狀態轉綠燈）後再啟動量測。");
+            message = "尚未連線至 INCA Experiment。";
+            return false;
         }
 
-        // 2. 即使通過預檢，仍透過逾時保護執行 StartMeasurement，防止拔線瞬間卡死 WPF UI
-        Exception? threadEx = null;
-        bool callCompleted = false;
-
-        var staThread = new Thread(() =>
+        try
         {
+            // 1. 啟動 INCA 變數採樣與顯示 (Visualization = 讓 INCA 視窗數值一起跳動)
+            try { exp.StartVisualization(); } catch { }
+            try { exp.StartMeasurement(); } catch { }
+
+            IsMeasuring = true;
+            IsMonitoring = true;
+            message = "已通知 INCA 啟動量測與顯示，並開啟資料傳輸監控。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"啟動 INCA 量測失敗：{ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>1. 啟動 INCA 錄製 (等同按下 INCA 紅色圓點 F12；若尚未播放會自動先啟動播放)。</summary>
+    public bool TryStartIncaRecording(out string message)
+    {
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        object? recObj = null;
+        try
+        {
+            // 1. 若 INCA 尚未進入 F11 量測狀態，先啟動量測並等待 300ms 讓硬體就緒
+            bool running = false;
+            try { running = Convert.ToBoolean(exp.IsMeasurementRunning()); } catch { }
+            if (!running)
+            {
+                try { exp.StartVisualization(); } catch { }
+                try { exp.StartMeasurement(); } catch { }
+                Thread.Sleep(300);
+            }
+
+            // 2. 優先呼叫 Experiment.StartRecording()，若不支援再退回 GetRecorder().StartRecording()
+            bool started = false;
+            string lastErr = string.Empty;
             try
             {
-                object? ret = _experiment!.StartMeasurement();
-                if (!IsComCallSuccess(ret))
-                    threadEx = new InvalidOperationException($"INCA StartMeasurement 回傳失敗：{GetIncaToolError(_experiment)}");
-                callCompleted = true;
+                exp.StartRecording();
+                started = true;
             }
-            catch (Exception ex)
+            catch (Exception ex1)
             {
-                threadEx = ex;
-                callCompleted = true;
+                lastErr = ex1.Message;
+                try
+                {
+                    recObj = exp.GetRecorder();
+                    if (recObj is { } recRaw)
+                    {
+                        ((dynamic)recRaw).StartRecording();
+                        started = true;
+                    }
+                    else
+                    {
+                        lastErr = $"{ex1.Message} / 無法取得 INCA Recorder 物件";
+                    }
+                }
+                catch (Exception ex2)
+                {
+                    lastErr = $"{ex1.Message} / {ex2.Message}";
+                }
             }
-        });
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.IsBackground = true;
-        staThread.Start();
 
-        if (!staThread.Join(TimeSpan.FromMilliseconds(2500)) || !callCompleted)
+            if (!started)
+            {
+                message = $"啟動 INCA 錄製失敗：{lastErr}";
+                return false;
+            }
+
+            IsMeasuring = true;
+            IsMonitoring = true;
+            IsIncaRecording = true;
+            message = "🔴 INCA 已開始錄製數據 (F12 錄影中)...";
+            return true;
+        }
+        catch (Exception ex)
         {
-            throw new TimeoutException("INCA 啟動量測逾時（超過 2.5 秒未回應），請檢查 INCA 視窗是否有硬體錯誤提示框。");
+            message = $"啟動 INCA 錄製失敗：{ex.Message}";
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(recObj);
+        }
+    }
+
+    /// <summary>2. 停止 INCA 錄製並直接匯出為 MDF4 (*.mf4) 或 MDF3 (*.dat)。</summary>
+    public bool TryStopAndSaveIncaRecording(
+        string outputFolder, string fileNameWithoutExt, bool useMdf4,
+        out string savedPath, out string message)
+    {
+        savedPath = string.Empty;
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
         }
 
-        if (threadEx != null)
-            throw threadEx;
+        object? recObj = null;
+        try
+        {
+            Directory.CreateDirectory(outputFolder);
+            string ext = useMdf4 ? ".mf4" : ".dat";
+            string formatTag = useMdf4 ? "MDF4" : "MDF3";
+
+            string cleanName = fileNameWithoutExt.Trim();
+            if (cleanName.EndsWith(".mf4", StringComparison.OrdinalIgnoreCase) ||
+                cleanName.EndsWith(".dat", StringComparison.OrdinalIgnoreCase))
+            {
+                cleanName = Path.GetFileNameWithoutExtension(cleanName);
+            }
+
+            savedPath = Path.Combine(outputFolder, cleanName + ext);
+
+            // INCA 7.2.4 Experiment 直接支援 StopRecording(檔案路徑, 格式) 一次完成停錄與匯出
+            try
+            {
+                exp.StopRecording(savedPath, formatTag);
+            }
+            catch
+            {
+                try
+                {
+                    exp.StopRecording();
+                    exp.SaveRecording(savedPath, formatTag);
+                }
+                catch
+                {
+                    recObj = exp.GetRecorder();
+                    if (recObj is not { } recRaw)
+                    {
+                        message = "無法取得 INCA Recorder 物件，且 Experiment.StopRecording 失敗。";
+                        return false;
+                    }
+                    dynamic recorder = recRaw;
+                    recorder.StopRecording();
+                    recorder.SaveRecording(savedPath, formatTag);
+                }
+            }
+
+            IsIncaRecording = false;
+            message = $"💾 已停止錄製並存檔：{savedPath}";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            IsIncaRecording = false;
+            message = $"停止並儲存 INCA 錄檔失敗：{ex.Message}";
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(recObj);
+        }
+    }
+
+    /// <summary>3. 完全停止 INCA 的播放/量測狀態 (等同按下 INCA 的停止鍵)。</summary>
+    public void StopIncaHardwareVisualization()
+    {
+        IsMonitoring = false;
+        IsMeasuring = false;
+        IsIncaRecording = false;
+        if (!IsConnected || _experiment is not { } exp) return;
+
+        try { exp.StopMeasurement(); } catch { }
+        try { exp.StopVisualization(); } catch { }
+    }
+
+    public bool TryStartMeasurement(out string errorMessage)
+    {
+        errorMessage = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            errorMessage = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        if (IsMeasurementRunning())
+        {
+            IsMeasuring = true;
+            return true;
+        }
+
+        try
+        {
+            var disconnectedModules = new List<string>();
+            bool hasAnyActiveDevice = false;
+
+            dynamic? devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (dynamic dev in devArr)
+                {
+                    string dName = "";
+                    string stateStr = "";
+                    try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+                    try { stateStr = Convert.ToString(dev.GetState()) ?? ""; } catch { }
+
+                    if (dName.Equals("CalcDev", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (stateStr.Contains("NotConnected", StringComparison.OrdinalIgnoreCase) ||
+                        stateStr.Contains("Inactive", StringComparison.OrdinalIgnoreCase))
+                    {
+                        disconnectedModules.Add($"{dName}: {stateStr}");
+                    }
+                    else
+                    {
+                        hasAnyActiveDevice = true;
+                    }
+                }
+            }
+
+            if (!hasAnyActiveDevice)
+            {
+                errorMessage = $"找不到任何已連線的 ECU 裝置（未就緒：{string.Join(" | ", disconnectedModules)}）。\n請先在 INCA 確認主 ECU (XCP-1) 已轉為綠燈連線狀態。";
+                return false;
+            }
+
+            Exception? threadEx = null;
+            bool callCompleted = false;
+
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    object? ret = exp.StartMeasurement();
+                    if (!IsComCallSuccess(ret))
+                        threadEx = new InvalidOperationException($"INCA StartMeasurement 回傳失敗：{GetIncaToolError(exp)}");
+                    callCompleted = true;
+                }
+                catch (Exception ex)
+                {
+                    threadEx = ex;
+                    callCompleted = true;
+                }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.IsBackground = true;
+            staThread.Start();
+
+            if (!staThread.Join(TimeSpan.FromMilliseconds(2500)) || !callCompleted)
+            {
+                errorMessage = "INCA 啟動量測逾時（超過 2.5 秒未回應），請檢查 INCA 視窗是否有硬體錯誤提示框。";
+                return false;
+            }
+
+            if (threadEx != null)
+            {
+                errorMessage = threadEx.Message;
+                return false;
+            }
+
+            if (disconnectedModules.Count > 0)
+                errorMessage = $"已啟動量測（略過未連線模組：{string.Join(", ", disconnectedModules)}）";
+
+            IsMeasuring = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"INCA 啟動量測發生例外：{ex.Message}";
+            return false;
+        }
+    }
+
+    public void StartMeasurement()
+    {
+        if (!TryStartMeasurement(out string err) && !string.IsNullOrEmpty(err))
+            throw new InvalidOperationException(err);
     }
 
     public void StopMeasurement()
     {
         if (IsConnected && IsMeasurementRunning())
             _experiment!.StopMeasurement();
+        IsMeasuring = false;
     }
 
     /// <summary>
@@ -848,6 +1756,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
             // 以 INCA 實際識別的正確大小寫名稱存入快取
             _measElementCache[resolvedName] = el;
+            _missingElements.Remove(resolvedName);
             elemObj = null; // 交由 _measElementCache 管理生命週期，先不釋放
             return true;
         }
@@ -893,7 +1802,15 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             }
         }
 
-        // 從剛讀到的快取字典直接對應回 EcuState (零額外 COM 呼叫)
+        ApplySnapshotToState(state, snapshotMap, elapsedSec);
+    }
+
+    public void ApplySnapshotToState(
+        EcuState state,
+        IReadOnlyDictionary<string, double> snapshotMap,
+        double elapsedSec)
+    {
+        state.SimTimeSeconds = elapsedSec;
         if (snapshotMap.TryGetValue("nmot_w", out double rpm)) state.nmot_w = rpm;
         if (snapshotMap.TryGetValue("nsol_dyn_w", out double nsol)) state.nsol_dyn_w = nsol;
         if (snapshotMap.TryGetValue("wdkba_w", out double tps)) state.wdkba_w = tps;
@@ -928,48 +1845,83 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     }
 
     public bool TryReadMeasure(string name, out double value)
+        => TryReadMeasure(name, out value, out _);
+
+    public bool TryReadMeasure(string name, out double value, out long elapsedMs)
     {
         value = 0.0;
-        if (!IsConnected || _experiment is not { } exp) return false;
+        elapsedMs = 0;
+        // 只要按下了本程式的「啟動監控」，且已連線 INCA，就背景讀取數值（不干涉 INCA 錄製狀態）
+        if (!IsConnected || !IsMonitoring || _experiment is not { } exp || string.IsNullOrWhiteSpace(name))
+            return false;
 
-        if (!_measElementCache.TryGetValue(name, out dynamic? elem))
+        string key = name.Trim();
+        if (_missingElements.Contains(key))
+            return false;
+
+        // 若該變數未在 INCA Measure Window 開通採樣（單次耗時 > 100ms），自動降頻不拖垮其他變數
+        if (_slowSkipCounter.TryGetValue(key, out int skip) && skip > 0)
         {
-            try
-            {
-                elem = exp.GetMeasureElement(name);
-            }
-            catch
-            {
-                elem = null;
-            }
-
-            if (elem == null && !name.Contains('\\'))
-            {
-                try
-                {
-                    elem = exp.GetMeasureElement($"{name}\\XCP:1");
-                }
-                catch
-                {
-                    elem = null;
-                }
-            }
-
-            _measElementCache[name] = elem;
+            _slowSkipCounter[key] = skip - 1;
+            return false;
         }
 
-        if (elem == null) return false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (!_measElementCache.TryGetValue(key, out dynamic? elem) || elem is not { } validElem)
+        {
+            // 優先嘗試純變數名，再嘗試映射的 XCP:1 完整名
+            try { elem = exp.GetMeasureElement(key); } catch { elem = null; }
+
+            if (elem is null && _cleanNameToIncaFullName.TryGetValue(key, out string? mapped) &&
+                !string.Equals(mapped, key, StringComparison.OrdinalIgnoreCase))
+            {
+                try { elem = exp.GetMeasureElement(mapped); } catch { elem = null; }
+            }
+
+            if (elem == null && !key.Contains('\\'))
+            {
+                try { elem = exp.GetMeasureElement($"{key}\\XCP:1"); } catch { elem = null; }
+            }
+
+            if (elem is not { } foundElem)
+            {
+                _missingElements.Add(key);
+                LastReadError = $"找不到量測元件: {key}";
+                return false;
+            }
+            validElem = foundElem;
+            _measElementCache[key] = validElem;
+        }
 
         dynamic? mVal = null;
         try
         {
-            mVal = elem.GetValue();
-            if (mVal == null) return false;
+            // 讀取物理值 (若 INCA 剛啟動尚未就緒而拋出例外或超時，僅本次回傳 false，不加入黑名單)
+            mVal = validElem.GetValue();
+            if (mVal == null)
+            {
+                LastReadError = $"{key}: GetValue() 回傳 null";
+                return false;
+            }
             value = Convert.ToDouble(mVal.GetDoublePhysValue());
+            sw.Stop();
+            elapsedMs = sw.ElapsedMilliseconds;
+            LastReadError = string.Empty;
+
+            // 超過 100ms 代表 INCA 尚未為此變數建立高速 DAQ，降頻 25 輪避免總耗時飆升
+            if (elapsedMs > 100)
+                _slowSkipCounter[key] = 25;
+            else
+                _slowSkipCounter.Remove(key);
+
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            sw.Stop();
+            elapsedMs = sw.ElapsedMilliseconds;
+            _slowSkipCounter[key] = 25;
+            LastReadError = $"{key}: {ex.Message}";
             return false;
         }
         finally

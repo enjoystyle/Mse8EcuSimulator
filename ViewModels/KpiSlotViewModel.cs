@@ -1,6 +1,11 @@
 using System;
+using System.Collections;
+using System.ComponentModel;
+using System.Linq;
+using System.Windows.Data;
 using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Mse8EcuSimulator.Helpers;
 using Mse8EcuSimulator.Services;
 
 namespace Mse8EcuSimulator.ViewModels;
@@ -15,6 +20,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
     private readonly Func<string, DaqChannelItem?> _channelLookup;
 
     [ObservableProperty] private string _selectedChannelName;
+    [ObservableProperty] private string _selectedDisplayLabel = "（不使用）";
+    [ObservableProperty] private string _searchText = string.Empty;
     [ObservableProperty] private string _title = "-";
     [ObservableProperty] private string _valueText = "-";
     [ObservableProperty] private string _subInfoText = "Min: - | Max: -";
@@ -37,15 +44,124 @@ public sealed partial class KpiSlotViewModel : ObservableObject
     [ObservableProperty] private Brush _cardBackground = Brushes.White;
     [ObservableProperty] private Brush _valueForeground = DefaultTextBrush;
 
-    public KpiSlotViewModel(string defaultChannelName, string accentColor, Func<string, DaqChannelItem?> channelLookup)
+    private IList _allOptions = Array.Empty<DaqChannelItem>();
+    [ObservableProperty] private ICollectionView _availableOptionsView = null!;
+
+    public KpiSlotViewModel(string defaultChannelName, string accentColor, IList sharedOptions, Func<string, DaqChannelItem?> channelLookup)
     {
         _selectedChannelName = defaultChannelName;
         _accentColor = accentColor;
         _channelLookup = channelLookup;
+        SetOptionsFast(sharedOptions);
         Refresh();
     }
 
-    partial void OnSelectedChannelNameChanged(string value) => Refresh();
+    private int _matchCount;
+    private bool _isSyncingText;
+    public bool SuspendFilterRefresh { get; set; }
+
+    public void SetOptionsFast(IList sharedList)
+    {
+        _allOptions = sharedList;
+        _matchCount = 0;
+        AvailableOptionsView = new ListCollectionView(sharedList)
+        {
+            Filter = FilterOption
+        };
+        UpdateSelectedDisplayLabel(SelectedChannelName);
+    }
+
+    public void RefreshFilter()
+    {
+        _matchCount = 0;
+        AvailableOptionsView.Refresh();
+    }
+
+    partial void OnSearchTextChanged(string value)
+    {
+        if (_isSyncingText) return;
+        _matchCount = 0;
+        AvailableOptionsView.Refresh();
+    }
+
+    private bool FilterOption(object obj)
+    {
+        if (obj is not DaqChannelItem item) return false;
+        if (item.Name == NoneChannelId)
+        {
+            _matchCount = 0;
+            return true;
+        }
+
+        // 永遠保留目前選中項目，避免因顯示上限而被過濾掉導致 SelectedValue 遺失
+        if (!string.IsNullOrEmpty(SelectedChannelName) &&
+            string.Equals(item.Name, SelectedChannelName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string q = SearchText?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(q))
+            return ++_matchCount <= 150;
+
+        // 1. 只比對純變數代號 (item.Name)，不被 [A2L] / [ECU] 前綴與英文長說明干擾
+        bool matched = WildcardMatcher.IsMatch(item.Name, q);
+
+        // 2. 僅當使用者輸入中文或非純英數符號時，才額外搜尋中文說明
+        if (!matched && q.Any(c => c > 127))
+        {
+            matched = !string.IsNullOrEmpty(item.Description) &&
+                      item.Description.Contains(q, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!matched)
+            return false;
+
+        return ++_matchCount <= 300;
+    }
+
+    private void UpdateSelectedDisplayLabel(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value == NoneChannelId)
+        {
+            SelectedDisplayLabel = "（不使用）";
+            return;
+        }
+
+        DaqChannelItem? matched = _channelLookup(value);
+        if (matched == null)
+        {
+            foreach (object? obj in _allOptions)
+            {
+                if (obj is DaqChannelItem item && string.Equals(item.Name, value, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = item;
+                    break;
+                }
+            }
+        }
+
+        SelectedDisplayLabel = matched?.FullDisplayLabel ?? value;
+    }
+
+    partial void OnSelectedChannelNameChanged(string value)
+    {
+        UpdateSelectedDisplayLabel(value);
+
+        if (!string.IsNullOrEmpty(SearchText))
+        {
+            _isSyncingText = true;
+            SearchText = string.Empty;
+            _isSyncingText = false;
+        }
+
+        if (!SuspendFilterRefresh)
+        {
+            _matchCount = 0;
+            AvailableOptionsView.Refresh();
+        }
+        Refresh();
+    }
 
     public void Refresh()
     {

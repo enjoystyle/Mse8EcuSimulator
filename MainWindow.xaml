@@ -35,8 +35,12 @@
                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsIncaOnlineMode, Converter={StaticResource BoolToVis}}">
                         <Button Content="🔌 連線 INCA"
                                 Command="{Binding ConnectIncaExperimentCommand}"
-                                ToolTip="連線至目前開啟的 INCA Experiment 並綁定即時資料"
+                                ToolTip="連線至目前開啟的 INCA Experiment 並綁定即時資料（自動使用本機專案快取秒連）"
                                 Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                        <Button Content="🔄 重整清單"
+                                Command="{Binding RefreshIncaMetadataCacheCommand}"
+                                ToolTip="忽略本機快取，強制從 INCA 重新讀取最新量測變數與標定清單"
+                                Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
                         <Button Content="⚡ 連線ECU"
                                 Command="{Binding InitializeIncaHardwareCommand}"
                                 ToolTip="通知 INCA 初始化硬體並連線至實體 ECU (Hardware Init)"

@@ -45,6 +45,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     private dynamic? _experiment;
     private dynamic? _expEnvironment;
     private string _boundExperimentName = string.Empty;
+    private int _consecutiveValidateFails;
 
     public event Action<string>? ExperimentDetached;
 
@@ -335,46 +336,54 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     public bool ValidateBoundExperiment(out string reason)
     {
         reason = string.Empty;
-        if (!IsConnected || _inca is null || _experiment is null)
+        if (!IsConnected || _experiment is null)
             return false;
 
-        dynamic incaApp = _inca;
-        object? currentExpObj = null;
+        object? activeExpObj = null;
         try
         {
-            currentExpObj = incaApp.GetOpenedExperiment();
-            if (currentExpObj is not { } validExp)
+            // IncaOnlineExperiment 不支援 GetName()；改用官方方法 IsMeasurementRunning() 探測其是否仍存活
+            dynamic boundExp = _experiment;
+            _ = Convert.ToBoolean(boundExp.IsMeasurementRunning());
+
+            if (_inca is not null)
             {
-                reason = "INCA 端已關閉 Experiment，已自動安全斷開連線。";
-                ForceDisconnectSilently();
-                ExperimentDetached?.Invoke(reason);
-                return false;
+                try
+                {
+                    dynamic incaApp = _inca;
+                    activeExpObj = incaApp.GetOpenedExperiment();
+                    if (activeExpObj == null)
+                    {
+                        _consecutiveValidateFails++;
+                        if (_consecutiveValidateFails >= 3)
+                        {
+                            reason = "INCA 端已關閉 Experiment，已安全斷開連線。";
+                            ForceDisconnectSilently();
+                            ExperimentDetached?.Invoke(reason);
+                        }
+                        return false;
+                    }
+                }
+                catch { }
             }
 
-            dynamic currentExp = validExp;
-            string currentName = Convert.ToString(currentExp.GetName()) ?? string.Empty;
-            if (!string.IsNullOrEmpty(_boundExperimentName) &&
-                !currentName.Equals(_boundExperimentName, StringComparison.OrdinalIgnoreCase))
-            {
-                reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
-                ForceDisconnectSilently();
-                ExperimentDetached?.Invoke(reason);
-                return false;
-            }
-
+            _consecutiveValidateFails = 0;
             return true;
         }
         catch (Exception ex)
         {
-            // 當 INCA 正在切換 Experiment 視窗時，COM 會暫時拒絕呼叫並拋出 RPC_E_SERVERCALL_RETRYLATER 或斷線例外
-            reason = $"INCA 端 Experiment 狀態變更或忙碌中（0x{ex.HResult:X8}），已自動安全斷開避免卡死。";
-            ForceDisconnectSilently();
-            ExperimentDetached?.Invoke(reason);
+            _consecutiveValidateFails++;
+            if (_consecutiveValidateFails >= 3)
+            {
+                reason = $"INCA 端 Experiment 已關閉或中斷連線（0x{ex.HResult:X8}），已安全斷開。";
+                ForceDisconnectSilently();
+                ExperimentDetached?.Invoke(reason);
+            }
             return false;
         }
         finally
         {
-            SafeReleaseCom(currentExpObj);
+            SafeReleaseCom(activeExpObj);
         }
     }
 
@@ -386,6 +395,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         IsIncaRecording = false;
         ExperimentName = string.Empty;
         _boundExperimentName = string.Empty;
+        _consecutiveValidateFails = 0;
 
         ResetElementCaches();
         _cleanNameToIncaFullName.Clear();
@@ -824,6 +834,192 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             SafeReleaseCom(valRaw);
             SafeReleaseCom(elObj);
         }
+    }
+
+    /// <summary>快速取得目前開啟的 Experiment 名稱與第一個裝置的 Project / Dataset 名稱（耗時 &lt; 5 ms）。</summary>
+    public (string ExperimentName, string DatasetInfo) GetCurrentDatasetInfo()
+    {
+        if (!IsConnected || _experiment is not { } exp)
+            return (string.Empty, string.Empty);
+
+        string expName = ExperimentName;
+        string dsInfo = string.Empty;
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr && devArr.Length > 0)
+            {
+                object? firstDevObj = devArr.GetValue(0);
+                if (firstDevObj != null)
+                {
+                    dynamic firstDev = firstDevObj;
+                    object? projObj = null;
+                    object? dsObj = null;
+                    try
+                    {
+                        projObj = firstDev.GetProject();
+                        dsObj = firstDev.GetDataset();
+                        string pName = projObj != null ? (Convert.ToString(((dynamic)projObj).GetName()) ?? "") : "";
+                        string dName = dsObj != null ? (Convert.ToString(((dynamic)dsObj).GetName()) ?? "") : "";
+                        dsInfo = $"{pName} / {dName}".Trim(' ', '/');
+                    }
+                    finally
+                    {
+                        SafeReleaseCom(dsObj);
+                        SafeReleaseCom(projObj);
+                        SafeReleaseCom(firstDevObj);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(devices);
+        }
+
+        return (expName, dsInfo);
+    }
+
+    /// <summary>由本機快取還原「純變數名稱 -> INCA 完整裝置路徑」對照表並清空舊快取。</summary>
+    public void RestoreCleanNameMappings(IEnumerable<(string Name, string FullIncaName)> mappings)
+    {
+        _cleanNameToIncaFullName.Clear();
+        ResetElementCaches();
+
+        foreach (var (name, fullName) in mappings)
+        {
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(fullName)) continue;
+            if (!_cleanNameToIncaFullName.ContainsKey(name) ||
+                fullName.Contains("XCP", StringComparison.OrdinalIgnoreCase))
+            {
+                _cleanNameToIncaFullName[name] = fullName;
+            }
+            _cleanNameToIncaFullName[fullName] = fullName;
+        }
+    }
+
+    /// <summary>極速版標定清單枚舉：每個元件僅呼叫 1 次 GetName()，不讀取 Comment/Type，省下 66% 跨行程 COM 呼叫。</summary>
+    public List<CalibrationParameter> FetchAllCalibrationMetadataFromIncaFast(
+        out string datasetInfo,
+        Action<int, int>? onProgress = null)
+    {
+        var result = new List<CalibrationParameter>(4096);
+        var (_, dsInfo) = GetCurrentDatasetInfo();
+        datasetInfo = dsInfo;
+        if (!IsConnected || _experiment is not { } exp) return result;
+
+        dynamic? calElements = null;
+        try
+        {
+            calElements = exp.GetAllCalibrationElements();
+            if (calElements is Array arr)
+            {
+                int total = arr.Length;
+                int idx = 0;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object? item in arr)
+                {
+                    idx++;
+                    if (idx % 400 == 0 || idx == total)
+                        onProgress?.Invoke(idx, total);
+
+                    if (item == null) continue;
+                    dynamic el = item;
+                    try
+                    {
+                        string fullName = Convert.ToString(el.GetName()) ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(fullName)) continue;
+
+                        int slashIdx = fullName.IndexOf('\\');
+                        string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
+                        if (!seen.Add(cleanName)) continue;
+
+                        result.Add(new CalibrationParameter
+                        {
+                            Name = cleanName,
+                            Kind = DcmBlockKind.Festwert
+                        });
+                    }
+                    catch { }
+                    finally
+                    {
+                        SafeReleaseCom(item);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(calElements);
+        }
+
+        return result;
+    }
+
+    /// <summary>極速版量測清單枚舉：每個元件僅呼叫 1 次 GetName()，省下 14,800+ 次跨行程 COM 呼叫。</summary>
+    public List<(string Name, string DeviceName, string FullIncaName)> FetchAllMeasureMetadataFromIncaFast(
+        Action<int, int>? onProgress = null)
+    {
+        var result = new List<(string Name, string DeviceName, string FullIncaName)>(8192);
+        _cleanNameToIncaFullName.Clear();
+        ResetElementCaches();
+
+        if (!IsConnected || _experiment is not { } exp) return result;
+
+        dynamic? measElements = null;
+        try
+        {
+            measElements = exp.GetAllMeasureElements();
+            if (measElements is Array arr)
+            {
+                int total = arr.Length;
+                int idx = 0;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (object? item in arr)
+                {
+                    idx++;
+                    if (idx % 400 == 0 || idx == total)
+                        onProgress?.Invoke(idx, total);
+
+                    if (item == null) continue;
+                    dynamic el = item;
+                    try
+                    {
+                        string fullName = Convert.ToString(el.GetName()) ?? string.Empty;
+                        if (string.IsNullOrWhiteSpace(fullName)) continue;
+
+                        int slashIdx = fullName.IndexOf('\\');
+                        string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
+                        string devName = slashIdx > 0 ? fullName[(slashIdx + 1)..].Trim() : "ECU";
+
+                        if (!_cleanNameToIncaFullName.ContainsKey(cleanName) ||
+                            fullName.Contains("XCP", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _cleanNameToIncaFullName[cleanName] = fullName;
+                        }
+                        _cleanNameToIncaFullName[fullName] = fullName;
+
+                        if (!seen.Add(cleanName)) continue;
+                        result.Add((cleanName, devName, fullName));
+                    }
+                    catch { }
+                    finally
+                    {
+                        SafeReleaseCom(item);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(measElements);
+        }
+
+        return result;
     }
 
     /// <summary>

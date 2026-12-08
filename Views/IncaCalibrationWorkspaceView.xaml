@@ -73,13 +73,12 @@
                         </Border.Style>
                         <StackPanel>
                             <ComboBox ItemsSource="{Binding AvailableOptionsView}"
-                                      SelectedValue="{Binding SelectedChannelName}"
+                                      SelectedValue="{Binding SelectedChannelName, Mode=TwoWay}"
                                       SelectedValuePath="Name"
                                       DisplayMemberPath="FullDisplayLabel"
                                       ToolTip="{Binding Title}"
                                       IsEditable="False"
                                       MaxDropDownHeight="320"
-                                      DropDownOpened="KpiComboBox_DropDownOpened"
                                       FontSize="11"
                                       Padding="2,1"
                                       Margin="0,0,0,1">
@@ -128,10 +127,12 @@
                                                         BorderThickness="1.5"
                                                         Padding="4">
                                                     <DockPanel>
-                                                        <Border DockPanel.Dock="Top" Background="#EFF6FF" Padding="3" Margin="0,0,0,4" CornerRadius="3">
+                                                        <Border DockPanel.Dock="Top" Background="#EFF6FF" Padding="3" Margin="0,0,0,4" CornerRadius="3"
+                                                                FocusManager.IsFocusScope="True">
                                                             <TextBox x:Name="PART_SearchBox"
                                                                      Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                                                     ToolTip="輸入萬用字元過濾 (如 *nmot / ps*w)"
+                                                                     PreviewMouseDown="KpiSearchBox_PreviewMouseDown"
+                                                                     ToolTip="點此輸入萬用字元過濾 (如 *nmot / ps*w)"
                                                                      FontSize="11" Padding="3,2"/>
                                                         </Border>
                                                         <ScrollViewer SnapsToDevicePixels="True">

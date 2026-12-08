@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
 using System.Threading;
+using Mse8EcuSimulator.Helpers;
 using Mse8EcuSimulator.Models;
 using Mse8EcuSimulator.Parsers;
 using Mse8EcuSimulator.Services;
@@ -40,6 +41,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     private readonly HashSet<string> _missingElements = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _failCount = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _slowSkipCounter = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _slowBackoffLevel = new(StringComparer.OrdinalIgnoreCase);
+    private bool _slowProbedThisRound;
 
     private dynamic? _inca;
     private dynamic? _experiment;
@@ -168,6 +171,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         _missingElements.Clear();
         _failCount.Clear();
         _slowSkipCounter.Clear();
+        _slowBackoffLevel.Clear();
+        _slowProbedThisRound = false;
         LastReadError = string.Empty;
     }
 
@@ -193,62 +198,71 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         catch { }
         finally { SafeReleaseCom(recorder); }
 
-        dynamic? devices = null;
-        try
+        // 若目前正在高速監控且已成功快取量測元件，直接判定 ECU 已連線，省去每秒 GetAllDevices() 跨行程列舉開銷
+        if (IsMonitoring && isMeasuring && _measElementCache.Count > 0)
         {
-            devices = exp.GetAllDevices();
-            if (devices is Array devArr)
+            ecuConnected = true;
+            ecuDetail = "XCP-1 已連線";
+        }
+        else
+        {
+            dynamic? devices = null;
+            try
             {
-                foreach (object? item in devArr)
+                devices = exp.GetAllDevices();
+                if (devices is Array devArr)
                 {
-                    if (item == null) continue;
-                    dynamic dev = item;
-                    try
+                    foreach (object? item in devArr)
                     {
-                        string dName = "";
-                        try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
-                        if (dName.Equals("CalcDev", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (item == null) continue;
+                        dynamic dev = item;
+                        try
+                        {
+                            string dName = "";
+                            try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+                            if (dName.Equals("CalcDev", StringComparison.OrdinalIgnoreCase)) continue;
 
-                        // 1. 檢查裝置是否已開啟/連線 (INCA 7.x 裝置物件支援 IsOpen / GetActivePage / GetCurrentPage)
-                        bool devOnline = false;
-                        try { devOnline = Convert.ToBoolean(dev.IsOpen()); } catch { }
-                        if (!devOnline)
-                        {
-                            object? curPage = null;
-                            try { curPage = dev.GetCurrentPage(); devOnline = curPage != null; } catch { }
-                            finally { SafeReleaseCom(curPage); }
-                        }
-                        if (!devOnline)
-                        {
-                            object? actPage = null;
-                            try { actPage = dev.GetActivePage(); devOnline = actPage != null; } catch { }
-                            finally { SafeReleaseCom(actPage); }
-                        }
-                        if (!devOnline)
-                        {
-                            try { devOnline = Convert.ToBoolean(dev.IsHardwareInitialized()); } catch { }
-                        }
-                        if (!devOnline && _calElementCache.Count > 0)
-                        {
-                            devOnline = true;
-                        }
+                            // 1. 檢查裝置是否已開啟/連線 (INCA 7.x 裝置物件支援 IsOpen / GetActivePage / GetCurrentPage)
+                            bool devOnline = false;
+                            try { devOnline = Convert.ToBoolean(dev.IsOpen()); } catch { }
+                            if (!devOnline)
+                            {
+                                object? curPage = null;
+                                try { curPage = dev.GetCurrentPage(); devOnline = curPage != null; } catch { }
+                                finally { SafeReleaseCom(curPage); }
+                            }
+                            if (!devOnline)
+                            {
+                                object? actPage = null;
+                                try { actPage = dev.GetActivePage(); devOnline = actPage != null; } catch { }
+                                finally { SafeReleaseCom(actPage); }
+                            }
+                            if (!devOnline)
+                            {
+                                try { devOnline = Convert.ToBoolean(dev.IsHardwareInitialized()); } catch { }
+                            }
+                            if (!devOnline && _calElementCache.Count > 0)
+                            {
+                                devOnline = true;
+                            }
 
-                        if (devOnline || isMeasuring)
-                        {
-                            ecuConnected = true;
-                            ecuDetail = string.IsNullOrEmpty(dName) ? "XCP-1 已連線" : $"{dName} 已連線";
-                            break;
+                            if (devOnline || isMeasuring)
+                            {
+                                ecuConnected = true;
+                                ecuDetail = string.IsNullOrEmpty(dName) ? "XCP-1 已連線" : $"{dName} 已連線";
+                                break;
+                            }
                         }
-                    }
-                    finally
-                    {
-                        SafeReleaseCom(item);
+                        finally
+                        {
+                            SafeReleaseCom(item);
+                        }
                     }
                 }
             }
+            catch { }
+            finally { SafeReleaseCom(devices); }
         }
-        catch { }
-        finally { SafeReleaseCom(devices); }
 
         // 保底判定：只要 INCA 已經在量測運行中，或已成功快取過量測/標定元素，代表硬體已就緒
         if (!ecuConnected && (isMeasuring || _measElementCache.Count > 0))
@@ -304,6 +318,104 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
+    /// <summary>檢查 WorkbaseDevice (如 XCP:1) 的 Host Dataset 與 ECU Checksum 是否一致，以及目前是否位於 Working Page。</summary>
+    public bool CheckMemoryPageStatus(out bool dataConform, out bool isWorkPage, out string detail)
+    {
+        dataConform = true;
+        isWorkPage = true;
+        detail = string.Empty;
+        if (!IsConnected || _experiment is not { } exp) return false;
+
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (object? item in devArr)
+                {
+                    if (item == null) continue;
+                    dynamic dev = item;
+                    try
+                    {
+                        string dName = Convert.ToString(dev.GetName()) ?? "";
+                        if (!dName.Contains("XCP", StringComparison.OrdinalIgnoreCase) &&
+                            !dName.Contains("ETK", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        try { dataConform = Convert.ToBoolean(dev.CheckDataPagesConform()); } catch { }
+                        try { isWorkPage = Convert.ToBoolean(dev.IsTargetOnWorkPage()); } catch { }
+                        detail = $"{dName} | Page: {(isWorkPage ? "Working Page" : "Reference Page")} | Checksum: {(dataConform ? "一致" : "不一致")}";
+                        return true;
+                    }
+                    catch { }
+                    finally { SafeReleaseCom(item); }
+                }
+            }
+        }
+        catch { }
+        finally { SafeReleaseCom(devices); }
+
+        return false;
+    }
+
+    /// <summary>自動處理 INCA Memory Pages 不一致：DownloadWorkPage (Host -> ECU) 或 UploadWorkbase (ECU -> Host)。</summary>
+    public bool TrySyncMemoryPage(bool downloadToEcu, out string message)
+    {
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (object? item in devArr)
+                {
+                    if (item == null) continue;
+                    dynamic dev = item;
+                    try
+                    {
+                        string dName = Convert.ToString(dev.GetName()) ?? "";
+                        if (!dName.Contains("XCP", StringComparison.OrdinalIgnoreCase) &&
+                            !dName.Contains("ETK", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        if (downloadToEcu)
+                        {
+                            try { dev.DownloadWorkPage(); }
+                            catch { dev.DownloadWorkbase(); }
+                            try { dev.SwitchToWorkingPage(); } catch { }
+                            message = $"已將本機 Working Page 下載至 {dName} ECU 並切換為 Working Page。";
+                        }
+                        else
+                        {
+                            dev.UploadWorkbase();
+                            try { dev.SwitchToWorkingPage(); } catch { }
+                            message = $"已從 {dName} ECU 上傳實車數值至本機工作頁。";
+                        }
+                        return true;
+                    }
+                    finally { SafeReleaseCom(item); }
+                }
+            }
+
+            message = "找不到可同步 Memory Page 的 XCP/ETK 裝置。";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            message = $"同步 Memory Page 失敗：{ex.Message}";
+            return false;
+        }
+        finally { SafeReleaseCom(devices); }
+    }
+
     public void Disconnect()
     {
         IsConnected = false;
@@ -332,6 +444,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         _boundExperimentName = string.Empty;
     }
 
+    private int _validateTickCounter;
+
     /// <summary>檢查原本綁定的 Experiment 是否仍開啟且有效；若使用者在 INCA 切換了其他 Experiment 或關閉，立即安全釋放。</summary>
     public bool ValidateBoundExperiment(out string reason)
     {
@@ -342,38 +456,36 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         object? activeExpObj = null;
         try
         {
-            // IncaOnlineExperiment 不支援 GetName()；改用官方方法 IsMeasurementRunning() 探測其是否仍存活
-            dynamic boundExp = _experiment;
-            _ = Convert.ToBoolean(boundExp.IsMeasurementRunning());
-
-            if (_inca is not null)
+            // 1. 每 5 輪 (~1 秒) 確認一次前景 Experiment 是否被關閉，減少每輪跨行程 COM 開銷
+            if (++_validateTickCounter % 5 == 1 && _inca is not null)
             {
-                try
+                dynamic incaApp = _inca;
+                activeExpObj = incaApp.GetOpenedExperiment();
+                if (activeExpObj == null)
                 {
-                    dynamic incaApp = _inca;
-                    activeExpObj = incaApp.GetOpenedExperiment();
-                    if (activeExpObj == null)
-                    {
-                        _consecutiveValidateFails++;
-                        if (_consecutiveValidateFails >= 3)
-                        {
-                            reason = "INCA 端已關閉 Experiment，已安全斷開連線。";
-                            ForceDisconnectSilently();
-                            ExperimentDetached?.Invoke(reason);
-                        }
-                        return false;
-                    }
+                    reason = "INCA 端已關閉 Experiment，已自動安全斷開連線。";
+                    ForceDisconnectSilently();
+                    ExperimentDetached?.Invoke(reason);
+                    return false;
                 }
-                catch { }
             }
+
+            // 2. 探測已綁定的 _experiment 是否仍存活，並同步更新量測運行狀態
+            dynamic boundExp = _experiment;
+            IsMeasuring = Convert.ToBoolean(boundExp.IsMeasurementRunning());
 
             _consecutiveValidateFails = 0;
             return true;
         }
         catch (Exception ex)
         {
+            // 若 INCA 正在顯示模態對話框 (如 Memory Pages) 或短暫忙碌 (RPC_E_CALL_REJECTED / RETRYLATER)，本輪直接跳過不斷線不卡死
+            int hr = ex.HResult;
+            if (hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A))
+                return false;
+
             _consecutiveValidateFails++;
-            if (_consecutiveValidateFails >= 3)
+            if (_consecutiveValidateFails >= 2)
             {
                 reason = $"INCA 端 Experiment 已關閉或中斷連線（0x{ex.HResult:X8}），已安全斷開。";
                 ForceDisconnectSilently();
@@ -2112,6 +2224,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         state.B_st = !state.B_stend && state.nmot_w > 30.0;
     }
 
+    public void BeginPollRound() => _slowProbedThisRound = false;
+
     public bool TryReadMeasure(string name, out double value)
         => TryReadMeasure(name, out value, out _);
 
@@ -2127,11 +2241,19 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         if (_missingElements.Contains(key))
             return false;
 
-        // 若該變數未在 INCA Measure Window 開通採樣（單次耗時 > 100ms），自動降頻不拖垮其他變數
+        // 若該變數未在 INCA Measure Window 開通採樣（曾超時或失敗），依退避計數降頻，不拖垮高速通道
         if (_slowSkipCounter.TryGetValue(key, out int skip) && skip > 0)
         {
             _slowSkipCounter[key] = skip - 1;
             return false;
+        }
+
+        // 錯開慢速通道重試：同一輪最多只探測 1 個曾慢速/失敗的通道，避免多通道同時重試造成週期性卡頓
+        if (_slowBackoffLevel.ContainsKey(key))
+        {
+            if (_slowProbedThisRound)
+                return false;
+            _slowProbedThisRound = true;
         }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -2176,11 +2298,18 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             elapsedMs = sw.ElapsedMilliseconds;
             LastReadError = string.Empty;
 
-            // 超過 100ms 代表 INCA 尚未為此變數建立高速 DAQ，降頻 25 輪避免總耗時飆升
-            if (elapsedMs > 100)
-                _slowSkipCounter[key] = 25;
+            // 超過 50ms 代表該變數非高速 DAQ 通道，採指數退避 (20 -> 60 -> 150 輪)，徹底消除週期性卡頓
+            if (elapsedMs > 50)
+            {
+                int lvl = Math.Min(_slowBackoffLevel.GetValueOrDefault(key) + 1, 3);
+                _slowBackoffLevel[key] = lvl;
+                _slowSkipCounter[key] = lvl switch { 1 => 20, 2 => 60, _ => 150 };
+            }
             else
+            {
                 _slowSkipCounter.Remove(key);
+                _slowBackoffLevel.Remove(key);
+            }
 
             return true;
         }
@@ -2188,7 +2317,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         {
             sw.Stop();
             elapsedMs = sw.ElapsedMilliseconds;
-            _slowSkipCounter[key] = 25;
+            int lvl = Math.Min(_slowBackoffLevel.GetValueOrDefault(key) + 1, 3);
+            _slowBackoffLevel[key] = lvl;
+            _slowSkipCounter[key] = lvl switch { 1 => 20, 2 => 60, _ => 150 };
             LastReadError = $"{key}: {ex.Message}";
             return false;
         }

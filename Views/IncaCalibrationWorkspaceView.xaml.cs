@@ -49,12 +49,13 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         RefreshPreviewWindow(paramName);
     }
 
-    private void KpiComboBox_DropDownOpened(object? sender, EventArgs e)
+    private void KpiSearchBox_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (sender is ComboBox cb && cb.Template.FindName("PART_SearchBox", cb) is TextBox tb)
+        if (sender is TextBox tb && !tb.IsKeyboardFocusWithin)
         {
             tb.Focus();
             tb.SelectAll();
+            e.Handled = true;
         }
     }
 

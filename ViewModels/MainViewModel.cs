@@ -359,9 +359,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
+                _incaPollTimer?.Stop();
                 IsIncaConnected = false;
                 StatusMessage = $"⚠️ {msg}";
-                IncaRunStateBadge = "INCA: Experiment 已變更 (請重新連線)";
+                IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
                 IncaRunStateBg = "#FEE2E2";
                 IncaRunStateFg = "#991B1B";
             });
@@ -1010,17 +1011,57 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        StatusMessage = "正在通知 INCA 初始化硬體並連線至 ECU...";
-        var (ok, msg) = await Task.Run(() =>
+        _isEnumeratingInca = true;
+        try
         {
-            bool res = _incaTarget.TryInitializeIncaHardware(out string m);
-            return (res, m);
-        });
+            StatusMessage = "正在通知 INCA 初始化硬體並連線至 ECU...";
+            await Task.Yield();
 
-        IncaMeasureStatusText = _incaTarget.GetIncaLiveStatus().StatusSummary;
-        StatusMessage = msg;
-        if (!ok)
-            MessageBox.Show(msg, "INCA 連線 ECU", MessageBoxButton.OK, MessageBoxImage.Warning);
+            bool ok = _incaTarget.TryInitializeIncaHardware(out string msg);
+            RefreshIncaHardwareAndRunState();
+            StatusMessage = msg;
+
+            if (!ok)
+            {
+                MessageBox.Show(msg, "INCA 連線 ECU", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            // 檢查 ECU 與本機 Dataset 的 Memory Page Checksum 是否一致
+            if (_incaTarget.CheckMemoryPageStatus(out bool dataConform, out bool isWorkPage, out string pageDetail) && !dataConform)
+            {
+                var choice = MessageBox.Show(
+                    $"偵測到 ECU 與本機 Dataset 校驗碼不一致 ({pageDetail})：\n\n" +
+                    "• 按「是 (Yes)」：將本機 Working Page 下載至 ECU (Download)\n" +
+                    "• 按「否 (No)」：從 ECU 上傳實車數值至本機 (Upload)\n" +
+                    "• 按「取消 (Cancel)」：暫不處理，維持現狀",
+                    "INCA Memory Page 不一致",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+
+                if (choice == MessageBoxResult.Yes || choice == MessageBoxResult.No)
+                {
+                    if (_incaTarget.TrySyncMemoryPage(downloadToEcu: choice == MessageBoxResult.Yes, out string syncMsg))
+                    {
+                        StatusMessage = syncMsg;
+                        if (!string.IsNullOrEmpty(SelectedParameterName))
+                            LoadSelectedParameterToEditor(SelectedParameterName);
+                    }
+                    else
+                    {
+                        MessageBox.Show(syncMsg, "Memory Page 同步失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }
+            }
+            else if (!isWorkPage)
+            {
+                StatusMessage = $"⚠️ {pageDetail}（建議在 INCA 切至 Working Page 才能即時修改參數）";
+            }
+        }
+        finally
+        {
+            _isEnumeratingInca = false;
+        }
     }
 
     /// <summary>1. 啟動監控：僅開啟本程式資料讀取傳輸，完全不動 INCA 的量測或錄製狀態。</summary>
@@ -1150,9 +1191,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusMessage = "已重置所有監控變數的 Min / Max 紀錄";
     }
 
-    private void OnIncaPollTick(object? sender, EventArgs e)
+    private async void OnIncaPollTick(object? sender, EventArgs e)
     {
-        // 1. 防止重入：若上一輪 COM 讀取還在進行中，直接跳過本輪，絕不堆疊阻塞
+        // 1. 防止重入：若上一輪背景讀取還在進行中，直接跳過本輪，絕不堆疊阻塞
         if (System.Threading.Interlocked.CompareExchange(ref _isPollingInca, 1, 0) != 0)
             return;
 
@@ -1161,62 +1202,113 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (_isEnumeratingInca || !IsIncaOnlineMode || !_incaTarget.IsConnected)
                 return;
 
-            // 2. 在 UI STA 主執行緒執行 COM 呼叫 (與建立 _inca 的執行緒一致，徹底消除 0x80131500)
-            if (!_incaTarget.ValidateBoundExperiment(out _))
-                return;
-
-            if ((DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 1.0)
-            {
-                _lastIncaStatusCheckUtc = DateTime.UtcNow;
-                var liveStatus = _incaTarget.GetIncaLiveStatus();
-                UpdateRunStateBadgeFromStatus(liveStatus);
-            }
-
-            if (!_incaTarget.IsMonitoring)
-                return;
-
             var sw = Stopwatch.StartNew();
+            bool shouldMonitor = _incaTarget.IsMonitoring;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 1.0;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var slot in KpiSlots)
+            if (shouldMonitor)
             {
-                if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
-                    slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId)
+                foreach (var slot in KpiSlots)
                 {
-                    activePollNames.Add(slot.SelectedChannelName);
+                    if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
+                        slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId)
+                    {
+                        activePollNames.Add(slot.SelectedChannelName);
+                    }
                 }
+                foreach (var ch in DaqChannels)
+                {
+                    if (ch.IsSelected)
+                        activePollNames.Add(ch.Name);
+                }
+                if (IsAutoFuelCalRunning || IsKrkteSampling)
+                {
+                    activePollNames.Add("nmot_w");
+                    activePollNames.Add("rl_w");
+                    activePollNames.Add("wdkba_w");
+                    activePollNames.Add("fr_w");
+                    activePollNames.Add("b_lr");
+                    activePollNames.Add("B_sa");
+                    activePollNames.Add("EngDa_tEng");
+                }
+                if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
+                    activePollNames.Add(ExternalAfrChannelName);
+                if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
+                    activePollNames.Add(AutoFuelAfrChannelName);
             }
-            foreach (var ch in DaqChannels)
-            {
-                if (ch.IsSelected)
-                    activePollNames.Add(ch.Name);
-            }
-            if (IsAutoFuelCalRunning || IsKrkteSampling)
-            {
-                activePollNames.Add("nmot_w");
-                activePollNames.Add("rl_w");
-                activePollNames.Add("wdkba_w");
-                activePollNames.Add("fr_w");
-                activePollNames.Add("b_lr");
-                activePollNames.Add("B_sa");
-                activePollNames.Add("EngDa_tEng");
-            }
-            if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
-                activePollNames.Add(ExternalAfrChannelName);
-            if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
-                activePollNames.Add(AutoFuelAfrChannelName);
 
             double elapsedSec = _incaStopwatch.Elapsed.TotalSeconds;
 
-            var rawSnapshot = new Dictionary<string, (double Val, long Ms)>(StringComparer.OrdinalIgnoreCase);
-            var budgetSw = Stopwatch.StartNew();
-            foreach (string varName in activePollNames)
+            // 2. 在背景 MTA 執行緒執行讀取：完全不阻塞 WPF UI 主執行緒，且避開 STA 訊息泵延遲
+            var bg = await Task.Run(() =>
             {
-                if (budgetSw.ElapsedMilliseconds > 250)
-                    break;
-                if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
-                    rawSnapshot[varName] = (v, ms);
+                if (!_incaTarget.ValidateBoundExperiment(out _))
+                {
+                    return (Valid: false, StoppedByInca: false, StatusUpdated: false,
+                            Status: default((bool, bool, bool, string)),
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                bool statusUpdated = false;
+                (bool, bool, bool, string) liveStatus = default;
+                if (needStatusCheck)
+                {
+                    liveStatus = _incaTarget.GetIncaLiveStatus();
+                    statusUpdated = true;
+                }
+
+                if (!shouldMonitor)
+                {
+                    return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                            Status: liveStatus,
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                // 若 INCA 端已被按下 STOP (F11 停止量測)，立即通知 UI 暫停監控，不對已停止的通道發送讀取
+                if (!_incaTarget.IsMeasuring)
+                {
+                    return (Valid: true, StoppedByInca: true, StatusUpdated: statusUpdated,
+                            Status: liveStatus,
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                _incaTarget.BeginPollRound();
+                var dict = new Dictionary<string, (double Val, long Ms)>(StringComparer.OrdinalIgnoreCase);
+                var budgetSw = Stopwatch.StartNew();
+                foreach (string varName in activePollNames)
+                {
+                    if (budgetSw.ElapsedMilliseconds > 250)
+                        break;
+                    if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
+                        dict[varName] = (v, ms);
+                }
+
+                return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                        Status: liveStatus, Snapshot: dict);
+            });
+
+            if (!bg.Valid)
+                return;
+
+            if (bg.StatusUpdated)
+            {
+                _lastIncaStatusCheckUtc = DateTime.UtcNow;
+                UpdateRunStateBadgeFromStatus(bg.Status);
             }
+
+            if (!shouldMonitor)
+                return;
+
+            if (bg.StoppedByInca)
+            {
+                _incaTarget.IsMonitoring = false;
+                RefreshIncaHardwareAndRunState();
+                StatusMessage = "⏸ 偵測到 INCA 已停止量測 (F11 STOP)，已自動暫停本程式讀取以避免卡頓（按 ▶ 啟動 或 ⏺ 量測 可恢復）";
+                return;
+            }
+
+            var rawSnapshot = bg.Snapshot;
 
             var snapshot = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in rawSnapshot)
@@ -1311,7 +1403,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (++_incaPollFailCount >= 3)
             {
-                _incaPollTimer.Stop();
+                _incaPollTimer?.Stop();
                 IncaMeasureStatusText = "INCA 量測狀態：■ 輪詢異常已暫停";
                 StatusMessage = $"INCA 量測輪詢已自動停止：{ex.Message}";
             }

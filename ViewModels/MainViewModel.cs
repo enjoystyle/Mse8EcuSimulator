@@ -33,7 +33,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly EcuState _incaLiveState = new();
     private readonly List<ParameterListItem> _allParameters = new();
     private bool _isSyncingTempFromEngine;
-    private bool _isPollingInca;
+    private int _isPollingInca;
     private bool _isEnumeratingInca;
 
     [ObservableProperty] private bool _isIncaOnlineMode;
@@ -355,6 +355,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _calibration = new CalibrationData();
         _simTarget = new SimulatorTarget(_calibration);
         _incaTarget = new IncaComTarget(_calibration);
+        _incaTarget.ExperimentDetached += msg =>
+        {
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                IsIncaConnected = false;
+                StatusMessage = $"⚠️ {msg}";
+                IncaRunStateBadge = "INCA: Experiment 已變更 (請重新連線)";
+                IncaRunStateBg = "#FEE2E2";
+                IncaRunStateFg = "#991B1B";
+            });
+        };
         _target = _simTarget;
         _engine = new SimulationEngine(_calibration);
         _engine.SnapshotUpdated += OnSnapshotUpdated;
@@ -796,7 +807,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var (ecuOk, isStart, isRec, summary) = _incaTarget.GetIncaLiveStatus();
+        UpdateRunStateBadgeFromStatus(_incaTarget.GetIncaLiveStatus());
+    }
+
+    private void UpdateRunStateBadgeFromStatus((bool IsEcuConnected, bool IsMeasuring, bool IsRecording, string StatusSummary) status)
+    {
+        var (ecuOk, isStart, isRec, summary) = status;
         IncaMeasureStatusText = summary;
         string ecuText = ecuOk ? "ECU已連" : "ECU未連";
 
@@ -971,69 +987,100 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private async void OnIncaPollTick(object? sender, EventArgs e)
     {
-        if (_isEnumeratingInca || !IsIncaOnlineMode || !_incaTarget.IsConnected)
+        // 1. 防止重入：若上一輪 COM 讀取還在進行中，直接跳過本輪，絕不堆疊阻塞
+        if (System.Threading.Interlocked.CompareExchange(ref _isPollingInca, 1, 0) != 0)
             return;
 
-        if ((DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 1.0)
-        {
-            _lastIncaStatusCheckUtc = DateTime.UtcNow;
-            RefreshIncaHardwareAndRunState();
-        }
-
-        if (_isPollingInca || !_incaTarget.IsMonitoring)
-            return;
-
-        _isPollingInca = true;
         try
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (_isEnumeratingInca || !IsIncaOnlineMode || !_incaTarget.IsConnected)
+                return;
 
-            // 僅收集 8x3 卡片使用中 + 右側打勾的通道 (+ 自動標定/KRKTE 啟用時所需核心變數)
+            var sw = Stopwatch.StartNew();
+            bool shouldMonitor = _incaTarget.IsMonitoring;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 1.0;
+
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var slot in KpiSlots)
+            if (shouldMonitor)
             {
-                if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
-                    slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId)
+                foreach (var slot in KpiSlots)
                 {
-                    activePollNames.Add(slot.SelectedChannelName);
+                    if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
+                        slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId)
+                    {
+                        activePollNames.Add(slot.SelectedChannelName);
+                    }
                 }
+                foreach (var ch in DaqChannels)
+                {
+                    if (ch.IsSelected)
+                        activePollNames.Add(ch.Name);
+                }
+                if (IsAutoFuelCalRunning || IsKrkteSampling)
+                {
+                    activePollNames.Add("nmot_w");
+                    activePollNames.Add("rl_w");
+                    activePollNames.Add("wdkba_w");
+                    activePollNames.Add("fr_w");
+                    activePollNames.Add("b_lr");
+                    activePollNames.Add("B_sa");
+                    activePollNames.Add("EngDa_tEng");
+                }
+                if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
+                    activePollNames.Add(ExternalAfrChannelName);
+                if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
+                    activePollNames.Add(AutoFuelAfrChannelName);
             }
-            foreach (var ch in DaqChannels)
-            {
-                if (ch.IsSelected)
-                    activePollNames.Add(ch.Name);
-            }
-            if (IsAutoFuelCalRunning || IsKrkteSampling)
-            {
-                activePollNames.Add("nmot_w");
-                activePollNames.Add("rl_w");
-                activePollNames.Add("wdkba_w");
-                activePollNames.Add("fr_w");
-                activePollNames.Add("b_lr");
-                activePollNames.Add("B_sa");
-                activePollNames.Add("EngDa_tEng");
-            }
-            if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
-                activePollNames.Add(ExternalAfrChannelName);
-            if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
-                activePollNames.Add(AutoFuelAfrChannelName);
 
             double elapsedSec = _incaStopwatch.Elapsed.TotalSeconds;
 
-            // 在背景執行緒向 INCA 讀取數值，完全不阻塞 UI 畫面操作 (含 250ms 總預算上限熔斷)
-            var rawSnapshot = await Task.Run(() =>
+            // 2. 將所有 COM 呼叫丟到背景執行緒執行 (含 Experiment 有效性驗證 + 狀態檢查 + 250ms 預算熔斷)
+            var bgResult = await Task.Run(() =>
             {
-                var budgetSw = System.Diagnostics.Stopwatch.StartNew();
-                var dict = new Dictionary<string, (double Val, long Ms)>(StringComparer.OrdinalIgnoreCase);
-                foreach (string varName in activePollNames)
+                if (!_incaTarget.ValidateBoundExperiment(out _))
                 {
-                    if (budgetSw.ElapsedMilliseconds > 250)
-                        break;
-                    if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
-                        dict[varName] = (v, ms);
+                    return (Valid: false, StatusUpdated: false,
+                            Status: default((bool, bool, bool, string)),
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
-                return dict;
+
+                bool statusUpdated = false;
+                (bool, bool, bool, string) liveStatus = default;
+                if (needStatusCheck)
+                {
+                    liveStatus = _incaTarget.GetIncaLiveStatus();
+                    statusUpdated = true;
+                }
+
+                var dict = new Dictionary<string, (double Val, long Ms)>(StringComparer.OrdinalIgnoreCase);
+                if (shouldMonitor)
+                {
+                    var budgetSw = Stopwatch.StartNew();
+                    foreach (string varName in activePollNames)
+                    {
+                        if (budgetSw.ElapsedMilliseconds > 250)
+                            break;
+                        if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
+                            dict[varName] = (v, ms);
+                    }
+                }
+
+                return (Valid: true, StatusUpdated: statusUpdated, Status: liveStatus, Snapshot: dict);
             });
+
+            if (!bgResult.Valid)
+                return;
+
+            if (bgResult.StatusUpdated)
+            {
+                _lastIncaStatusCheckUtc = DateTime.UtcNow;
+                UpdateRunStateBadgeFromStatus(bgResult.Status);
+            }
+
+            if (!shouldMonitor)
+                return;
+
+            var rawSnapshot = bgResult.Snapshot;
 
             // 自動將 INCA 中無效/逾時的 8x3 卡片切回「（不使用）」，保持純淨高速通道
             foreach (var slot in KpiSlots)
@@ -1146,7 +1193,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            _isPollingInca = false;
+            System.Threading.Interlocked.Exchange(ref _isPollingInca, 0);
         }
     }
 

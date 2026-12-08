@@ -44,6 +44,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     private dynamic? _inca;
     private dynamic? _experiment;
     private dynamic? _expEnvironment;
+    private string _boundExperimentName = string.Empty;
+
+    public event Action<string>? ExperimentDetached;
 
     public string TargetName => IsConnected ? $"INCA Online ({ExperimentName})" : "INCA Online (未連線)";
     public bool IsConnected { get; private set; }
@@ -97,10 +100,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             {
                 _expEnvironment = _inca.GetOpenedExperimentEnvironment();
                 ExperimentName = Convert.ToString(_experiment.GetName()) ?? "Unknown Experiment";
+                _boundExperimentName = ExperimentName;
             }
             catch
             {
                 ExperimentName = "Opened Experiment";
+                try { _boundExperimentName = Convert.ToString(_experiment.GetName()) ?? string.Empty; } catch { _boundExperimentName = string.Empty; }
             }
 
             try
@@ -323,6 +328,76 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         _expEnvironment = null;
         _experiment = null;
         _inca = null;
+        _boundExperimentName = string.Empty;
+    }
+
+    /// <summary>檢查原本綁定的 Experiment 是否仍開啟且有效；若使用者在 INCA 切換了其他 Experiment 或關閉，立即安全釋放。</summary>
+    public bool ValidateBoundExperiment(out string reason)
+    {
+        reason = string.Empty;
+        if (!IsConnected || _inca is null || _experiment is null)
+            return false;
+
+        dynamic incaApp = _inca;
+        object? currentExpObj = null;
+        try
+        {
+            currentExpObj = incaApp.GetOpenedExperiment();
+            if (currentExpObj is not { } validExp)
+            {
+                reason = "INCA 端已關閉 Experiment，已自動安全斷開連線。";
+                ForceDisconnectSilently();
+                ExperimentDetached?.Invoke(reason);
+                return false;
+            }
+
+            dynamic currentExp = validExp;
+            string currentName = Convert.ToString(currentExp.GetName()) ?? string.Empty;
+            if (!string.IsNullOrEmpty(_boundExperimentName) &&
+                !currentName.Equals(_boundExperimentName, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
+                ForceDisconnectSilently();
+                ExperimentDetached?.Invoke(reason);
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // 當 INCA 正在切換 Experiment 視窗時，COM 會暫時拒絕呼叫並拋出 RPC_E_SERVERCALL_RETRYLATER 或斷線例外
+            reason = $"INCA 端 Experiment 狀態變更或忙碌中（0x{ex.HResult:X8}），已自動安全斷開避免卡死。";
+            ForceDisconnectSilently();
+            ExperimentDetached?.Invoke(reason);
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(currentExpObj);
+        }
+    }
+
+    private void ForceDisconnectSilently()
+    {
+        IsMonitoring = false;
+        IsConnected = false;
+        IsMeasuring = false;
+        IsIncaRecording = false;
+        ExperimentName = string.Empty;
+        _boundExperimentName = string.Empty;
+
+        ResetElementCaches();
+        _cleanNameToIncaFullName.Clear();
+
+        foreach (var item in _calElementCache.Values)
+            SafeReleaseCom(item);
+        _calElementCache.Clear();
+
+        SafeReleaseCom(_expEnvironment);
+        SafeReleaseCom(_experiment);
+        _expEnvironment = null;
+        _experiment = null;
     }
 
     // =========================================================================

@@ -241,7 +241,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnAutoFuelTargetMapNameChanged(string value)
     {
-        RebuildAutoFuelMapView();
+        if (IsIncaOnlineMode && _incaTarget.IsConnected)
+            SyncAutoFuelMapsFromInca();
+        else
+            RebuildAutoFuelMapView();
     }
 
     public void RebuildAutoFuelMapView()

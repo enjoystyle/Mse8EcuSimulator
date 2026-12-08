@@ -444,59 +444,57 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
-    /// <summary>從 INCA 元件或本機 A2L/DCM 快取讀取真實 X/Y 軸物理座標。</summary>
+    /// <summary>依據 INCA 7.2.4 官方 Tool-API 階層讀取真實 X/Y 軸物理座標 (支援 STD_AXIS / COM_AXIS / FIX_AXIS / RESCALE / CURVE_AXIS)。</summary>
     private static double[] ResolveMapAxisCoordinates(dynamic calElement, dynamic valObj, bool isXAxis, int expectedSize, double[]? fallbackLocalAxis)
     {
         if (expectedSize <= 0) return Array.Empty<double>();
 
-        // 1. 優先使用已從本機 .DCM 或 .A2L 解析出的真實物理座標軸（100% 準確且零 COM 開銷）
-        if (fallbackLocalAxis != null && fallbackLocalAxis.Length == expectedSize &&
-            !IsDefaultZeroBasedIndex(fallbackLocalAxis))
-        {
-            return fallbackLocalAxis;
-        }
-
-        // 2. INCA 7.x TwoDimTable 標準軸讀取 (STD_AXIS)：valObj.GetXDistribution() / GetYDistribution()
+        // 1. INCA 7.2.4 標準 2D MAP：CalibrationTwoDTableData.GetXDistribution() / GetYDistribution() -> DistributionData.GetDoublePhysValue()
         dynamic? distObj = null;
         try
         {
             distObj = isXAxis ? valObj.GetXDistribution() : valObj.GetYDistribution();
             double[] arr = ExtractAxisDoubles(distObj, expectedSize);
-            if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+            if (arr.Length == expectedSize)
                 return arr;
         }
         catch { }
         finally { SafeReleaseCom(distObj); }
 
-        // 2b. 讀取共用群組軸 (COM_AXIS)：透過 calElement 取得軸元件本身 (例如 SNM16... 共享轉速軸)
-        string[] axisElMethods = isXAxis
-            ? new[] { "GetXAxis", "GetXDistribution", "GetXAxisElement" }
-            : new[] { "GetYAxis", "GetYDistribution", "GetYAxisElement" };
-
-        foreach (string mName in axisElMethods)
+        // 2. INCA 7.2.4 Rescale / CurveAxis 2D MAP：GetCalculatedXDistribution() / GetCalculatedYDistribution()
+        dynamic? calcDistObj = null;
+        try
         {
-            dynamic? axisEl = null;
-            dynamic? axisVal = null;
-            try
-            {
-                axisEl = calElement.GetType().InvokeMember(
-                    mName, System.Reflection.BindingFlags.InvokeMethod, null, calElement, null);
-                if (axisEl == null) continue;
+            calcDistObj = isXAxis ? valObj.GetCalculatedXDistribution() : valObj.GetCalculatedYDistribution();
+            double[] arr = ExtractAxisDoubles(calcDistObj, expectedSize);
+            if (arr.Length == expectedSize)
+                return arr;
+        }
+        catch { }
+        finally { SafeReleaseCom(calcDistObj); }
 
-                axisVal = axisEl.GetValue();
-                double[] arr = ExtractAxisDoubles(axisVal, expectedSize);
-                if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+        // 3. INCA 7.2.4 CalibrationCurveAxisTwoDTableData：GetXCurveAxis().GetDistribution() / GetYCurveAxis().GetDistribution()
+        dynamic? curveAxisObj = null;
+        dynamic? curveAxisDist = null;
+        try
+        {
+            curveAxisObj = isXAxis ? valObj.GetXCurveAxis() : valObj.GetYCurveAxis();
+            if (curveAxisObj != null)
+            {
+                curveAxisDist = curveAxisObj.GetDistribution();
+                double[] arr = ExtractAxisDoubles(curveAxisDist, expectedSize);
+                if (arr.Length == expectedSize)
                     return arr;
             }
-            catch { }
-            finally
-            {
-                SafeReleaseCom(axisVal);
-                SafeReleaseCom(axisEl);
-            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(curveAxisDist);
+            SafeReleaseCom(curveAxisObj);
         }
 
-        // 2c. 針對 1D Curve (OneDimTable)，軸方法名稱為 GetDistribution()
+        // 4. INCA 7.2.4 1D Curve：GetDistribution() / GetCalculatedDistribution() / GetCurveAxis().GetDistribution()
         if (isXAxis)
         {
             dynamic? dist1D = null;
@@ -504,50 +502,60 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             {
                 dist1D = valObj.GetDistribution();
                 double[] arr = ExtractAxisDoubles(dist1D, expectedSize);
-                if (arr.Length == expectedSize && !IsDefaultZeroBasedIndex(arr))
+                if (arr.Length == expectedSize)
                     return arr;
             }
             catch { }
             finally { SafeReleaseCom(dist1D); }
-        }
 
-        // 2d. 嘗試 INCA 7.x COM-API 常見的軸陣列簽章
-        string[] methodNames = isXAxis
-            ? new[] { "GetXAxisValues", "GetXAxisDoublePhysValues", "GetXDistributionValues" }
-            : new[] { "GetYAxisValues", "GetYAxisDoublePhysValues", "GetYDistributionValues" };
-
-        foreach (string mName in methodNames)
-        {
+            dynamic? calcDist1D = null;
             try
             {
-                object? raw = valObj.GetType().InvokeMember(
-                    mName,
-                    System.Reflection.BindingFlags.InvokeMethod,
-                    null, valObj, null);
+                calcDist1D = valObj.GetCalculatedDistribution();
+                double[] arr = ExtractAxisDoubles(calcDist1D, expectedSize);
+                if (arr.Length == expectedSize)
+                    return arr;
+            }
+            catch { }
+            finally { SafeReleaseCom(calcDist1D); }
 
-                if (raw is Array arr && arr.Length == expectedSize)
+            dynamic? ca1D = null;
+            dynamic? caDist1D = null;
+            try
+            {
+                ca1D = valObj.GetCurveAxis();
+                if (ca1D != null)
                 {
-                    var res = new double[expectedSize];
-                    for (int i = 0; i < expectedSize; i++)
-                        res[i] = Convert.ToDouble(arr.GetValue(i));
-                    if (!IsDefaultZeroBasedIndex(res))
-                        return res;
+                    caDist1D = ca1D.GetDistribution();
+                    double[] arr = ExtractAxisDoubles(caDist1D, expectedSize);
+                    if (arr.Length == expectedSize)
+                        return arr;
                 }
             }
             catch { }
+            finally
+            {
+                SafeReleaseCom(caDist1D);
+                SafeReleaseCom(ca1D);
+            }
         }
 
-        return fallbackLocalAxis != null && fallbackLocalAxis.Length == expectedSize
-            ? fallbackLocalAxis
-            : BuildSequentialAxis(expectedSize);
+        // 5. 若 COM 無法取得，退回已載入之本機 .DCM / .A2L 座標軸，最後才退回 0..N-1
+        if (fallbackLocalAxis != null && fallbackLocalAxis.Length == expectedSize &&
+            !IsDefaultZeroBasedIndex(fallbackLocalAxis))
+        {
+            return fallbackLocalAxis;
+        }
+
+        return BuildSequentialAxis(expectedSize);
     }
 
     private static double[] ExtractAxisDoubles(dynamic? obj, int expectedSize)
     {
         if (obj == null) return Array.Empty<double>();
 
-        // 方式 A：一次取陣列 GetDoublePhysValues() / GetValues()
-        foreach (string mName in new[] { "GetDoublePhysValues", "GetValues" })
+        // 官方 DistributionData 標準方法為單數 GetDoublePhysValue()，並保留複數及 GetValues() 備援
+        foreach (string mName in new[] { "GetDoublePhysValue", "GetDoublePhysValues", "GetValues" })
         {
             try
             {
@@ -564,22 +572,22 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             catch { }
         }
 
-        // 方式 B：逐格取 GetValueAt(i) / GetDoublePhysValueAt(i)
-        foreach (string mName in new[] { "GetValueAt", "GetDoublePhysValueAt" })
+        // 備援：GetDoublePhysValuesRange(0, expectedSize - 1)
+        try
         {
-            try
+            object? raw = obj.GetType().InvokeMember(
+                "GetDoublePhysValuesRange",
+                System.Reflection.BindingFlags.InvokeMethod,
+                null, obj, new object[] { 0, expectedSize - 1 });
+            if (raw is Array arr && arr.Length == expectedSize)
             {
                 var res = new double[expectedSize];
                 for (int i = 0; i < expectedSize; i++)
-                {
-                    object? v = obj.GetType().InvokeMember(
-                        mName, System.Reflection.BindingFlags.InvokeMethod, null, obj, new object[] { i });
-                    res[i] = Convert.ToDouble(v);
-                }
+                    res[i] = Convert.ToDouble(arr.GetValue(i));
                 return res;
             }
-            catch { }
         }
+        catch { }
 
         return Array.Empty<double>();
     }
@@ -697,7 +705,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             else
             {
                 object raw = ExtractRawValue(valObj);
-                if (raw is Array rawArr && rawArr.Rank == 2)
+                bool is2DJagged = raw is Array ja && ja.Rank == 1 && ja.Length > 0 && ja.GetValue(0) is Array;
+                if ((raw is Array rawArr && rawArr.Rank == 2) || is2DJagged)
                 {
                     param.Kind = DcmBlockKind.Kennfeld;
                     double[,] newMap = ConvertTo2DArray(raw, TransposeMap2D);
@@ -706,16 +715,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                     param.Values2D = newMap;
                     param.SizeY = rY;
                     param.SizeX = rX;
-                    if (param.AxisX.Length != rX)
-                    {
-                        param.AxisX = new double[rX];
-                        for (int i = 0; i < rX; i++) param.AxisX[i] = i;
-                    }
-                    if (param.AxisY.Length != rY)
-                    {
-                        param.AxisY = new double[rY];
-                        for (int i = 0; i < rY; i++) param.AxisY[i] = i;
-                    }
+                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, rX, param.AxisX);
+                    param.AxisY = ResolveMapAxisCoordinates(el, valObj, false, rY, param.AxisY);
                     info = $"MAP [{param.SizeY}×{param.SizeX}]";
                     return true;
                 }
@@ -726,11 +727,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                     param.Values1D = newVal;
                     param.SizeX = newVal.Length;
                     param.SizeY = 0;
-                    if (param.AxisX.Length != newVal.Length)
-                    {
-                        param.AxisX = new double[newVal.Length];
-                        for (int i = 0; i < newVal.Length; i++) param.AxisX[i] = i;
-                    }
+                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, newVal.Length, param.AxisX);
                     info = $"Curve [{param.SizeX}]";
                     return true;
                 }

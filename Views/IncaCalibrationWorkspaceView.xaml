@@ -79,7 +79,7 @@
                                       ToolTip="{Binding Title}"
                                       IsEditable="False"
                                       MaxDropDownHeight="320"
-                                      FontSize="11"
+                                      FontSize="16.5"
                                       Padding="2,1"
                                       Margin="0,0,0,1">
                                 <ComboBox.ItemsPanel>
@@ -145,8 +145,8 @@
                                     </ControlTemplate>
                                 </ComboBox.Template>
                             </ComboBox>
-                            <TextBlock Text="{Binding ValueText}" FontSize="18" FontWeight="Bold" FontFamily="Consolas" Foreground="{Binding ValueForeground}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Text="{Binding SubInfoText}" FontSize="10" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding ValueText}" FontSize="27" FontWeight="Bold" FontFamily="Consolas" Foreground="{Binding ValueForeground}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding SubInfoText}" FontSize="15" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Border>
                 </DataTemplate>

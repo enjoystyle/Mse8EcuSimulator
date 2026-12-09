@@ -3,9 +3,33 @@ using Mse8EcuSimulator.Models;
 
 namespace Mse8EcuSimulator.Targets;
 
+public enum IncaRecordFormat
+{
+    MDF3_DAT, // *.dat
+    MDF4_MF4  // *.mf4
+}
+
+public sealed record DiscoveredMeasureInfo(string Name, string DeviceName, string Unit);
+
+public readonly record struct CalibrationLimitsInfo(
+    double HardMin,
+    double HardMax,
+    double WeakMin,
+    double WeakMax,
+    double MinIncrement);
+
+/// <summary>
+/// 供共用核心 (如 MapAutoCalibrator) 透過介面觸發 INCA 硬體 Recorder 錄製與匯出，
+/// 避免 EcuCalibration.Core 直接相依具體 IncaComTarget 類別。
+/// </summary>
+public interface IIncaRecorderTarget : ICalibrationTarget
+{
+    bool StartIncaRecorder();
+    bool StopAndSaveIncaRecorder(string folderPath, string baseFileName, IncaRecordFormat format, out string savedPath);
+}
+
 /// <summary>
 /// 統一標定參數讀寫介面。
-/// 前期由 SimulatorTarget 讀寫記憶體，後期可實作 IncaComTarget 透過 ETAS INCA 7.2.4 COM-API 無痛切換。
 /// </summary>
 public interface ICalibrationTarget
 {

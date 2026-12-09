@@ -16,7 +16,7 @@ public partial class SimulatorWorkspaceView : UserControl
     private const double WindowSpanSec = 15.0;
     private const int MaxPoints = 450;
 
-    private MainViewModel? _vm;
+    private SimulatorViewModel? _vm;
 
     private readonly List<double> _xs = new(MaxPoints);
     private readonly List<double> _rpm = new(MaxPoints);
@@ -42,7 +42,7 @@ public partial class SimulatorWorkspaceView : UserControl
             _vm.ChartCleared -= OnChartCleared;
         }
 
-        _vm = e.NewValue as MainViewModel;
+        _vm = e.NewValue as SimulatorViewModel;
         if (_vm != null)
         {
             _vm.ChartPointReceived += OnChartPointReceived;

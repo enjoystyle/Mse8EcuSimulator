@@ -1,0 +1,1669 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Data;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.Win32;
+using Mse8EcuSimulator.Helpers;
+using Mse8EcuSimulator.Models;
+using Mse8EcuSimulator.Parsers;
+using Mse8EcuSimulator.Services;
+using Mse8EcuSimulator.Targets;
+
+namespace Mse8EcuSimulator.ViewModels;
+
+public sealed record ParameterListItem(string Name, string ChineseName, string DisplayText);
+
+/// <summary>
+/// 共用標定工作區 ViewModel 基底：封裝 DCM/A2L 載入、參數表格編輯、Diff、Undo/Redo、
+/// 自動基礎油量標定、KRKTE 噴嘴輔助、DAQ 紀錄器、8×3 KPI 看板與工作區配置檔。
+/// 由 IncaTuningAssistant (WorkstationViewModel) 與 Mse8VirtualSimulator (SimulatorViewModel) 各自繼承擴充。
+/// </summary>
+public abstract partial class CalibrationEditorViewModelBase : ObservableObject, IDisposable
+{
+    protected readonly CalibrationData _calibration;
+    protected ICalibrationTarget _target;
+    protected readonly List<ParameterListItem> _allParameters = new();
+    protected List<A2lMeasureEntry> _allA2lMeasurements = new();
+    protected CalibrationLimitsInfo? _currentLimits;
+    protected string _baseAppTitle = "ECU Calibration Suite";
+    protected double? _savedOriginalO2TempThreshold;
+    private int _autoTuneUiCounter;
+
+    private static readonly string CustomChannelsFilePath =
+        Path.Combine(AppContext.BaseDirectory, "inca_watch_channels.json");
+
+    private sealed record SavedCustomChannel(string Name, string DeviceName, string Unit, string? Description = null);
+
+    public event Action<SimulationSnapshot>? ChartPointReceived;
+    public event Action? ChartCleared;
+    public event Action<string>? MapDataUpdated;
+
+    protected void RaiseChartPointReceived(SimulationSnapshot snap) => ChartPointReceived?.Invoke(snap);
+    protected void RaiseChartCleared() => ChartCleared?.Invoke();
+    protected void RaiseMapDataUpdated(string paramName) => MapDataUpdated?.Invoke(paramName);
+
+    // =========================================================================
+    // 系統狀態與視窗標題
+    // =========================================================================
+    [ObservableProperty] private string _appWindowTitle = "ECU Calibration Suite";
+    [ObservableProperty] private string _activeModeBadge = string.Empty;
+    [ObservableProperty] private string _statusMessage = "就緒";
+    [ObservableProperty] private string _loadedFileName = "內建預設參數";
+
+    // =========================================================================
+    // 即時監控數值顯示 (KPI)
+    // =========================================================================
+    [ObservableProperty] private string _simTimeText = "0.00 s";
+    [ObservableProperty] private string _rpmText = "1700 rpm";
+    [ObservableProperty] private string _targetRpmText = "1700 rpm";
+    [ObservableProperty] private string _iscText = "28.0 % (45 步)";
+    [ObservableProperty] private string _ignitionText = "12.0° (η=80%)";
+    [ObservableProperty] private string _loadText = "22.0 % (3.2 kg/h)";
+    [ObservableProperty] private string _injPulseText = "2.50 ms";
+    [ObservableProperty] private string _o2Text = "0.45 V | fr=1.000";
+    [ObservableProperty] private string _torqueText = "mi=10.5% | md=10.5%";
+    [ObservableProperty] private bool _isIdleFlag = true;
+    [ObservableProperty] private bool _isO2LoopFlag = true;
+    [ObservableProperty] private string _tempAndSpeedText = "90.0°C | 0 km/h (N)";
+    [ObservableProperty] private string _enrichmentText = "fstns=1.00 | fwl=1.00 | λ_sol=1.00";
+    [ObservableProperty] private string _transientAndProtectText = "油膜 rkukg=0.0% | 爆震退角=0.0° | IAT退角=0.0°";
+    [ObservableProperty] private string _stateFlagsText = "[運行 B_stend] [怠速 B_ll] [過露點] [O2閉環 b_lr]";
+
+    // =========================================================================
+    // 標定參數編輯器 (透過 ICalibrationTarget 讀寫)
+    // =========================================================================
+    [ObservableProperty] private string _parameterSearchText = string.Empty;
+    [ObservableProperty] private ParameterListItem? _selectedParameterItem;
+    [ObservableProperty] private string? _selectedParameterName;
+    [ObservableProperty] private string _selectedParameterInfo = "請從左側清單選擇參數";
+    [ObservableProperty] private string _selectedParameterChineseName = string.Empty;
+    [ObservableProperty] private string _selectedParameterFormula = string.Empty;
+    [ObservableProperty] private bool _isSelectedScalar;
+    [ObservableProperty] private string _selectedScalarText = "0";
+    [ObservableProperty] private string _selectedParameterRangeText = string.Empty;
+    [ObservableProperty] private DataView? _selectedTableView;
+
+    public ObservableCollection<ParameterListItem> FilteredParameters { get; } = new();
+
+    // =========================================================================
+    // 共用核心服務
+    // =========================================================================
+    public DaqRecorderService DaqRecorder { get; } = new();
+    public CalibrationDiffService DiffService { get; } = new();
+    public AutoTuneAnalyzer AutoTune { get; } = new();
+    public MapAutoCalibrator AutoCalibrator { get; } = new();
+    public KrkteAdvisorService KrkteAdvisor { get; } = new();
+    public CalibrationUndoRedoService UndoRedo { get; } = new();
+
+    // =========================================================================
+    // 示波器 / 8×3 看板 / DAQ 清單
+    // =========================================================================
+    [ObservableProperty] private bool _isScopeChartEnabled = false;
+    public string ScopeToggleLabel => IsScopeChartEnabled ? "📈 波形圖：開啟中" : "⏸ 波形圖：已關閉 (省資源)";
+
+    partial void OnIsScopeChartEnabledChanged(bool value) => OnPropertyChanged(nameof(ScopeToggleLabel));
+
+    [RelayCommand]
+    private void ToggleScopeChart() => IsScopeChartEnabled = !IsScopeChartEnabled;
+
+    public ObservableCollection<DaqChannelItem> DaqChannels { get; } = new();
+    public ObservableCollection<DaqChannelItem> FilteredDaqChannels { get; } = new();
+    [ObservableProperty] private ObservableCollection<DaqChannelItem> _kpiChannelOptions = new();
+    public ObservableCollection<KpiSlotViewModel> KpiSlots { get; } = new();
+
+    partial void OnKpiChannelOptionsChanged(ObservableCollection<DaqChannelItem> value)
+    {
+        var list = value.ToList();
+        foreach (var slot in KpiSlots)
+            slot.SetOptionsFast(list);
+    }
+
+    public ObservableCollection<CalibrationDiffEntry> DiffEntries { get; } = new();
+    public ObservableCollection<A2lMeasureEntry> FilteredA2lMeasurements { get; } = new();
+    [ObservableProperty] private string _loadedA2lFileName = "尚未載入 .A2L 清單";
+    [ObservableProperty] private string _newIncaChannelName = string.Empty;
+
+    [ObservableProperty] private bool _isDaqRecording = true;
+    [ObservableProperty] private string _daqStatusText = "已錄製 0 筆樣本";
+    [ObservableProperty] private string _watchFilterText = string.Empty;
+    [ObservableProperty] private int _modifiedCellCount;
+    [ObservableProperty] private int _dirtyVersion;
+    [ObservableProperty] private DataView? _autoTuneTableView;
+    [ObservableProperty] private string _autoTuneSummaryText = "穩態樣本數：0（需熱車 >= 65°C 且 O2 閉環穩定運行）";
+    [ObservableProperty] private bool _useExternalAfrMode;
+    [ObservableProperty] private string _externalAfrChannelName = "AFR_NTK_415";
+    [ObservableProperty] private double _targetAfr = 14.7;
+
+    // =========================================================================
+    // 自動基礎油量標定 / KRKTE 噴嘴輔助
+    // =========================================================================
+    [ObservableProperty] private bool _autoFuelEnableLogSave;
+    [ObservableProperty] private double _autoFuelLogDurationSec = 3.0;
+    [ObservableProperty] private int _autoFuelLogFormatIndex = 0; // 0=MDF4 (.mf4), 1=MDF3 (.dat)
+    [ObservableProperty] private string _autoFuelLogPattern = "{Date}_{X}_{Y}";
+    [ObservableProperty] private string _autoFuelLogFolder =
+        Path.Combine(AppContext.BaseDirectory, "AutoCalLogs");
+
+    [ObservableProperty] private int _krkteModeIndex = 0;
+    [ObservableProperty] private double _krkteTargetAfr = 14.1;
+    [ObservableProperty] private double _krkteTargetO2Trim = 1.000;
+    [ObservableProperty] private double _krkteHoldTimeSec = 3.0;
+    [ObservableProperty] private double _currentKrkteValue;
+    [ObservableProperty] private string _suggestedKrkteDisplay = "—";
+    [ObservableProperty] private string _averageKrkteDisplay = "—";
+    [ObservableProperty] private string _krkteAdvisorStatus = "待命中：設定目標與穩定時間後按「開始 / 暫停採樣」";
+    [ObservableProperty] private bool _isKrkteSampling;
+
+    [ObservableProperty] private bool _isAutoFuelCalRunning;
+    [ObservableProperty] private string _autoFuelStatusBanner = "待命中";
+    [ObservableProperty] private string _autoFuelTargetMapName = "KFRLSN";
+    [ObservableProperty] private string _autoFuelLambdaMapName = "KFLBTS";
+    [ObservableProperty] private string _autoFuelAfrChannelName = "AFR_NTK_415";
+    [ObservableProperty] private double _autoFuelStoichAfr = 14.7;
+    [ObservableProperty] private double _autoFuelRpmTol = 100.0;
+    [ObservableProperty] private double _autoFuelTpsTol = 1.5;
+    [ObservableProperty] private double _autoFuelHoldSec = 1.5;
+    [ObservableProperty] private double _autoFuelPosDeadbandPct = 0.0;
+    [ObservableProperty] private double _autoFuelNegDeadbandPct = -1.5;
+    [ObservableProperty] private double _autoFuelMaxErrPct = 25.0;
+    [ObservableProperty] private double _autoFuelGain = 0.65;
+    [ObservableProperty] private double _autoFuelMaxStepPct = 5.0;
+    [ObservableProperty] private string _autoFuelLiveReadout = "目標 AFR: 14.70 | 實測 AFR: - | 誤差: -";
+    [ObservableProperty] private string _autoFuelProgressText = "進度：0 / 0 格已達標";
+    [ObservableProperty] private DataView? _autoFuelMapView;
+    [ObservableProperty] private int _autoFuelVisualVersion;
+    [ObservableProperty] private int _autoFuelSourceModeIndex = 0;
+    [ObservableProperty] private string _o2ClosedLoopTempParam = "FlMA_tLowrThdEngT_C";
+    [ObservableProperty] private double _o2ForceOpenLoopTempC = 140.0;
+    [ObservableProperty] private bool _isEcuO2ClosedLoopEnabled = true;
+
+    [ObservableProperty] private int _selectedWorkspaceTabIndex;
+
+    protected CalibrationEditorViewModelBase(CalibrationData calibration, ICalibrationTarget target)
+    {
+        _calibration = calibration;
+        _target = target;
+    }
+
+    // =========================================================================
+    // 子類別可覆寫的擴充掛鉤 (INCA vs Virtual Simulator 差異點)
+    // =========================================================================
+    protected virtual bool IsOnlineTargetActive => false;
+    protected virtual bool IsOnlineTargetConnected => false;
+    protected virtual bool TryGetTargetParameterLimits(string name, out CalibrationLimitsInfo limits)
+    {
+        limits = default;
+        return false;
+    }
+    protected virtual bool TrySyncParameterFromTarget(CalibrationParameter param, out string syncNote)
+    {
+        syncNote = string.Empty;
+        return false;
+    }
+    protected virtual void OnAutoFuelMapsSyncRequested() { }
+    protected virtual void OnChannelMarkedMissing(string channelName) { }
+    protected virtual bool OnValidateNewWatchChannel(string inputName, out string resolvedName, out string devName, out string unit)
+    {
+        resolvedName = inputName;
+        devName = "INCA";
+        unit = "-";
+        return true;
+    }
+    protected virtual bool OnBeforeDcmLoad() => false;
+    protected virtual void OnAfterDcmLoad(bool wasRunning) { }
+    protected virtual void OnSnapshotEngineTempUpdated(double engineTempC) { }
+    protected virtual void OnStateSampledTargetUiUpdate(EcuState state) { }
+
+    // =========================================================================
+    // Partial 屬性變更反應
+    // =========================================================================
+    partial void OnWatchFilterTextChanged(string value) => ApplyWatchFilter();
+    partial void OnUseExternalAfrModeChanged(bool value) => AutoTune.UseExternalAfrMode = value;
+    partial void OnExternalAfrChannelNameChanged(string value) => AutoTune.ExternalAfrChannelName = value;
+    partial void OnTargetAfrChanged(double value) => AutoTune.TargetAfr = value;
+    partial void OnParameterSearchTextChanged(string value) => ApplyParameterFilter();
+    partial void OnSelectedParameterItemChanged(ParameterListItem? value) => SelectedParameterName = value?.Name;
+    partial void OnSelectedParameterNameChanged(string? value) => LoadSelectedParameterToEditor(value);
+    partial void OnIsDaqRecordingChanged(bool value) => DaqRecorder.IsRecording = value;
+
+    partial void OnSelectedWorkspaceTabIndexChanged(int value)
+    {
+        if (value == 3 && IsOnlineTargetConnected)
+            OnAutoFuelMapsSyncRequested();
+    }
+
+    partial void OnAutoFuelTargetMapNameChanged(string value)
+    {
+        if (IsOnlineTargetConnected)
+            OnAutoFuelMapsSyncRequested();
+        else
+            RebuildAutoFuelMapView();
+    }
+
+    protected void InitBaseAppTitle(string productName)
+    {
+        var ver = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version
+                  ?? System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        string verText = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.2.0";
+        _baseAppTitle = $"{productName} v{verText} (Design by Chien-Mun ky5244)";
+        AppWindowTitle = _baseAppTitle;
+    }
+
+    protected void InitKpiSlots()
+    {
+        string[] defaults =
+        {
+            "nmot_w", "nsol_dyn_w", "wdkba_w", "rl_w", "ml_w", "psxzs_w", "zwout", "etazwist",
+            "tieff_w", "usvkl_w", "lambda_ist", "fr_w", "fri", "frp", "rkukg_w", "AFR_NTK_415",
+            "EngDa_tEng", "tans", "VehV_v", "osllst_w", "miist_w", "mibas_w", "dzw_kr", "dzw_iat"
+        };
+
+        KpiSlots.Clear();
+        foreach (string chName in defaults)
+        {
+            KpiSlots.Add(new KpiSlotViewModel(chName, "#1565C0", KpiChannelOptions,
+                name => DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))));
+        }
+    }
+
+    protected void RebuildKpiChannelOptions()
+    {
+        if (!KpiChannelOptions.Any(c => c.Name == KpiSlotViewModel.NoneChannelId))
+        {
+            KpiChannelOptions.Insert(0, new DaqChannelItem(
+                KpiSlotViewModel.NoneChannelId, "不使用", "", "#94A3B8", _ => 0, false)
+            {
+                DeviceName = "停用"
+            });
+        }
+
+        bool added = false;
+        foreach (var ch in DaqChannels)
+        {
+            if (!KpiChannelOptions.Any(c => string.Equals(c.Name, ch.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                KpiChannelOptions.Add(ch);
+                added = true;
+            }
+        }
+
+        if (added)
+        {
+            var list = KpiChannelOptions.ToList();
+            foreach (var slot in KpiSlots)
+                slot.SetOptionsFast(list);
+        }
+    }
+
+    protected void RefreshKpiAvailableChannelsFromA2l(IEnumerable<A2lMeasureEntry> entries)
+    {
+        var savedSlotNames = KpiSlots.Select(s => s.SelectedChannelName).ToList();
+
+        var list = new List<DaqChannelItem>
+        {
+            new DaqChannelItem(KpiSlotViewModel.NoneChannelId, "不使用", "", "#94A3B8", _ => 0, false)
+            {
+                DeviceName = "停用"
+            }
+        };
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { KpiSlotViewModel.NoneChannelId };
+
+        foreach (var existing in KpiChannelOptions)
+        {
+            if (seen.Add(existing.Name))
+                list.Add(existing);
+        }
+
+        foreach (var m in entries.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!seen.Add(m.Name)) continue;
+            list.Add(new DaqChannelItem(m.Name, m.Description, m.Unit, "#2563EB", _ => 0, false)
+            {
+                DeviceName = "A2L"
+            });
+        }
+
+        KpiChannelOptions = new ObservableCollection<DaqChannelItem>(list);
+
+        for (int i = 0; i < KpiSlots.Count && i < savedSlotNames.Count; i++)
+            KpiSlots[i].SelectedChannelName = savedSlotNames[i];
+        RefreshKpiSlots();
+    }
+
+    protected void ApplyWatchFilter()
+    {
+        FilteredDaqChannels.Clear();
+        string q = WatchFilterText.Trim();
+        foreach (var ch in DaqChannels)
+        {
+            if (q.Length == 0 ||
+                ch.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                ch.DeviceName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                ch.Description.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredDaqChannels.Add(ch);
+            }
+        }
+    }
+
+    protected void RefreshKpiSlots()
+    {
+        foreach (var slot in KpiSlots)
+            slot.Refresh();
+    }
+
+    protected void LoadSavedCustomChannels()
+    {
+        if (!File.Exists(CustomChannelsFilePath)) return;
+        try
+        {
+            var json = File.ReadAllText(CustomChannelsFilePath);
+            var list = JsonSerializer.Deserialize<List<SavedCustomChannel>>(json);
+            if (list == null) return;
+
+            foreach (var item in list)
+            {
+                string desc = !string.IsNullOrWhiteSpace(item.Description)
+                    ? item.Description
+                    : EcuVariableChineseDictionary.ResolveChineseDescription(item.Name, string.Empty);
+
+                var ch = DaqRecorder.RegisterOrUpdateDynamicChannel(item.Name, item.DeviceName, item.Unit, desc);
+                ch.IsCustomAdded = true;
+                if (!DaqChannels.Contains(ch))
+                    DaqChannels.Add(ch);
+            }
+        }
+        catch { }
+    }
+
+    protected void SaveCustomChannels()
+    {
+        try
+        {
+            var custom = DaqChannels
+                .Where(c => c.IsCustomAdded)
+                .Select(c => new SavedCustomChannel(c.Name, c.DeviceName, c.Unit, c.Description))
+                .ToList();
+            File.WriteAllText(CustomChannelsFilePath,
+                JsonSerializer.Serialize(custom, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+
+    // =========================================================================
+    // 共用指令：配置檔 / A2L / 字典 / Watch / AutoFuel / KRKTE / Diff / DCM
+    // =========================================================================
+    [RelayCommand]
+    private void BrowseAutoFuelLogFolder()
+    {
+        var dlg = new OpenFolderDialog
+        {
+            Title = "選擇自動基礎油量標定存檔資料夾",
+            InitialDirectory = Directory.Exists(AutoFuelLogFolder) ? AutoFuelLogFolder : AppContext.BaseDirectory
+        };
+        if (dlg.ShowDialog() == true)
+            AutoFuelLogFolder = dlg.FolderName;
+    }
+
+    [RelayCommand]
+    private void SaveWorkspaceProfile()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "儲存工作站畫面配置檔",
+            Filter = "工作站配置檔 (*.json)|*.json",
+            DefaultExt = ".json",
+            FileName = "INCA_Workstation_Layout.json"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var profile = new WorkspaceLayoutProfile
+        {
+            ProfileName = Path.GetFileNameWithoutExtension(dlg.FileName),
+            TargetFuelMap = AutoFuelTargetMapName,
+            TargetLambdaMap = AutoFuelLambdaMapName,
+            AfrChannel = AutoFuelAfrChannelName,
+            StoichAfr = AutoFuelStoichAfr,
+            RpmTol = AutoFuelRpmTol,
+            TpsTol = AutoFuelTpsTol,
+            PosDeadband = AutoFuelPosDeadbandPct,
+            NegDeadband = AutoFuelNegDeadbandPct,
+            HoldSec = AutoFuelHoldSec,
+            MaxErrPct = AutoFuelMaxErrPct,
+            Gain = AutoFuelGain,
+            MaxStepPct = AutoFuelMaxStepPct,
+            O2TempParam = O2ClosedLoopTempParam,
+            O2ForceTempC = O2ForceOpenLoopTempC,
+            EnableAutoLogSave = AutoFuelEnableLogSave,
+            LogDurationSec = AutoFuelLogDurationSec,
+            LogFormatIndex = AutoFuelLogFormatIndex,
+            LogFileNamePattern = AutoFuelLogPattern,
+            LogOutputDirectory = AutoFuelLogFolder
+        };
+
+        foreach (var slot in KpiSlots)
+        {
+            profile.KpiSlots.Add(new KpiSlotProfile
+            {
+                ChannelName = slot.SelectedChannelName,
+                HighAlarmLimit = slot.HighAlarmLimit,
+                HighAlarmColorTag = slot.HighAlarmColorTag,
+                HighWarnLimit = slot.HighWarnLimit,
+                HighWarnColorTag = slot.HighWarnColorTag,
+                LowWarnLimit = slot.LowWarnLimit,
+                LowWarnColorTag = slot.LowWarnColorTag,
+                LowAlarmLimit = slot.LowAlarmLimit,
+                LowAlarmColorTag = slot.LowAlarmColorTag
+            });
+        }
+
+        foreach (var ch in DaqChannels)
+        {
+            profile.ChartChannels.Add(new ChartChannelProfile
+            {
+                ChannelName = ch.Name,
+                IsSelected = ch.IsSelected,
+                AxisGroupIndex = ch.AxisGroupIndex,
+                YMinText = ch.YMinText,
+                YMaxText = ch.YMaxText
+            });
+        }
+
+        string json = JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(dlg.FileName, json);
+        StatusMessage = $"已儲存工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
+    }
+
+    [RelayCommand]
+    private void LoadWorkspaceProfile()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "讀取工作站畫面配置檔",
+            Filter = "工作站配置檔 (*.json)|*.json"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var profile = JsonSerializer.Deserialize<WorkspaceLayoutProfile>(File.ReadAllText(dlg.FileName));
+            if (profile == null) return;
+
+            DaqChannels.Clear();
+            foreach (var cCfg in profile.ChartChannels)
+            {
+                if (string.IsNullOrWhiteSpace(cCfg.ChannelName)) continue;
+                var ch = DaqRecorder.RegisterOrUpdateDynamicChannel(cCfg.ChannelName, "INCA", "-", "INCA 自訂通道");
+                ch.IsSelected = cCfg.IsSelected;
+                ch.AxisGroupIndex = cCfg.AxisGroupIndex;
+                ch.YMinText = cCfg.YMinText;
+                ch.YMaxText = cCfg.YMaxText;
+                DaqChannels.Add(ch);
+            }
+
+            var optionMap = new Dictionary<string, DaqChannelItem>(StringComparer.OrdinalIgnoreCase)
+            {
+                [KpiSlotViewModel.NoneChannelId] = new DaqChannelItem(
+                    KpiSlotViewModel.NoneChannelId, "不使用", "", "#94A3B8", _ => 0, false)
+                { DeviceName = "停用" }
+            };
+
+            foreach (var existing in KpiChannelOptions)
+                optionMap[existing.Name] = existing;
+
+            foreach (var ch in DaqChannels)
+            {
+                if (!optionMap.ContainsKey(ch.Name))
+                    optionMap[ch.Name] = ch;
+            }
+
+            foreach (var sCfg in profile.KpiSlots)
+            {
+                if (string.IsNullOrWhiteSpace(sCfg.ChannelName) ||
+                    sCfg.ChannelName == KpiSlotViewModel.NoneChannelId) continue;
+
+                if (!optionMap.ContainsKey(sCfg.ChannelName))
+                {
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(sCfg.ChannelName, "");
+                    optionMap[sCfg.ChannelName] = new DaqChannelItem(
+                        sCfg.ChannelName, zh, "-", "#2563EB", _ => 0, false)
+                    { DeviceName = "配置" };
+                }
+            }
+
+            KpiChannelOptions = new ObservableCollection<DaqChannelItem>(optionMap.Values);
+            ApplyWatchFilter();
+
+            for (int i = 0; i < KpiSlots.Count && i < profile.KpiSlots.Count; i++)
+            {
+                var sCfg = profile.KpiSlots[i];
+                string targetCh = string.IsNullOrWhiteSpace(sCfg.ChannelName)
+                    ? KpiSlotViewModel.NoneChannelId
+                    : sCfg.ChannelName;
+                KpiSlots[i].SelectedChannelName = targetCh;
+                KpiSlots[i].HighAlarmLimit = sCfg.HighAlarmLimit;
+                KpiSlots[i].HighAlarmColorTag = sCfg.HighAlarmColorTag;
+                KpiSlots[i].HighWarnLimit = sCfg.HighWarnLimit;
+                KpiSlots[i].HighWarnColorTag = sCfg.HighWarnColorTag;
+                KpiSlots[i].LowWarnLimit = sCfg.LowWarnLimit;
+                KpiSlots[i].LowWarnColorTag = sCfg.LowWarnColorTag;
+                KpiSlots[i].LowAlarmLimit = sCfg.LowAlarmLimit;
+                KpiSlots[i].LowAlarmColorTag = sCfg.LowAlarmColorTag;
+                KpiSlots[i].Refresh();
+            }
+
+            AutoFuelTargetMapName = profile.TargetFuelMap;
+            AutoFuelLambdaMapName = profile.TargetLambdaMap;
+            AutoFuelAfrChannelName = profile.AfrChannel;
+            AutoFuelStoichAfr = profile.StoichAfr;
+            AutoFuelRpmTol = profile.RpmTol;
+            AutoFuelTpsTol = profile.TpsTol;
+            AutoFuelPosDeadbandPct = profile.PosDeadband;
+            AutoFuelNegDeadbandPct = profile.NegDeadband;
+            AutoFuelHoldSec = profile.HoldSec;
+            AutoFuelMaxErrPct = profile.MaxErrPct;
+            AutoFuelGain = profile.Gain;
+            AutoFuelMaxStepPct = profile.MaxStepPct;
+            O2ClosedLoopTempParam = profile.O2TempParam;
+            O2ForceOpenLoopTempC = profile.O2ForceTempC;
+            AutoFuelEnableLogSave = profile.EnableAutoLogSave;
+            AutoFuelLogDurationSec = profile.LogDurationSec > 0 ? profile.LogDurationSec : 3.0;
+            AutoFuelLogFormatIndex = profile.LogFormatIndex;
+            if (!string.IsNullOrWhiteSpace(profile.LogFileNamePattern))
+                AutoFuelLogPattern = profile.LogFileNamePattern;
+            if (!string.IsNullOrWhiteSpace(profile.LogOutputDirectory))
+                AutoFuelLogFolder = profile.LogOutputDirectory;
+
+            AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
+            RebuildAutoFuelMapView();
+            StatusMessage = $"已載入工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"讀取畫面配置檔失敗：{ex.Message}", "讀取配置失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    public CalibrationParameter? CalibrationMetaLookup(string name) => _target.GetParameterMetadata(name);
+    public double[] ReadCurve1DForPreview(string name) => _target.ReadCurve1D(name);
+    public double[,] ReadMap2DForPreview(string name) => _target.ReadMap2D(name);
+
+    public void RebuildAutoFuelMapView()
+    {
+        string mapName = AutoFuelTargetMapName.Trim();
+        var meta = _target.GetParameterMetadata(mapName);
+
+        if (IsOnlineTargetConnected && meta != null &&
+            (meta.Values2D.Length == 0 || meta.AxisX.Length == 0 || meta.AxisY.Length == 0))
+        {
+            if (TrySyncParameterFromTarget(meta, out _) && !DiffService.HasPopulatedBaseline(meta))
+                DiffService.UpdateParameterBaseline(meta);
+        }
+
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            AutoFuelMapView = null;
+            AutoFuelProgressText = "進度：找不到 2D MAP";
+            return;
+        }
+
+        double[,] vals;
+        try { vals = _target.ReadMap2D(meta.Name); }
+        catch { vals = meta.Values2D; }
+
+        if (vals.GetLength(0) == 0 || vals.GetLength(1) == 0)
+        {
+            AutoFuelMapView = null;
+            AutoFuelProgressText = $"進度：找不到 {meta.Name} 數值";
+            return;
+        }
+        int rows = vals.GetLength(0);
+        int cols = vals.GetLength(1);
+
+        var dt = new DataTable();
+        dt.Columns.Add(new DataColumn("YAxisCol", typeof(string))
+        {
+            Caption = $"Y\\X ({meta.UnitY}\\{meta.UnitX})",
+            ReadOnly = true
+        });
+        for (int c = 0; c < cols; c++)
+        {
+            string xHdr = c < meta.AxisX.Length ? meta.AxisX[c].ToString("G5", CultureInfo.InvariantCulture) : $"X{c}";
+            dt.Columns.Add(new DataColumn($"X_{c}", typeof(double)) { Caption = xHdr });
+        }
+
+        for (int r = 0; r < rows; r++)
+        {
+            var row = dt.NewRow();
+            row[0] = (meta.AxisY != null && r < meta.AxisY.Length)
+                ? meta.AxisY[r].ToString("G5", CultureInfo.InvariantCulture)
+                : $"Y{r}";
+            for (int c = 0; c < cols; c++)
+                row[c + 1] = Math.Round(vals[r, c], 4);
+            dt.Rows.Add(row);
+        }
+
+        AutoFuelMapView = dt.DefaultView;
+        int totalCells = rows * cols;
+        AutoFuelProgressText = $"進度：{AutoCalibrator.CompletedCellCount} / {totalCells} 格已達標";
+        AutoFuelVisualVersion++;
+    }
+
+    private void RefreshCurrentKrkteReadout()
+    {
+        try { CurrentKrkteValue = _target.ReadScalar("KRKTE"); }
+        catch { CurrentKrkteValue = 0; }
+    }
+
+    [RelayCommand]
+    private void ToggleKrkteSampling()
+    {
+        RefreshCurrentKrkteReadout();
+        KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+        KrkteAdvisor.TargetAfr = KrkteTargetAfr;
+        KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
+        KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
+
+        IsKrkteSampling = !IsKrkteSampling;
+        KrkteAdvisor.IsSampling = IsKrkteSampling;
+        KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+    }
+
+    [RelayCommand]
+    private void ClearKrkteSamples()
+    {
+        KrkteAdvisor.ClearSamples();
+        SuggestedKrkteDisplay = "—";
+        AverageKrkteDisplay = "—";
+        KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+    }
+
+    [RelayCommand]
+    private void ToggleAutoFuelCalibration()
+    {
+        SyncAutoFuelConfigFromUi();
+        IsAutoFuelCalRunning = !IsAutoFuelCalRunning;
+        AutoCalibrator.Config.IsRunning = IsAutoFuelCalRunning;
+
+        if (IsAutoFuelCalRunning)
+        {
+            SelectedParameterName = AutoFuelTargetMapName;
+            StatusMessage = $"已啟動自動基礎油量標定：目標表 {AutoFuelTargetMapName}，參考 Lambda 表 {AutoFuelLambdaMapName}";
+        }
+        else
+        {
+            StatusMessage = "已暫停自動基礎油量標定";
+        }
+    }
+
+    [RelayCommand]
+    private void ResetAutoFuelProgress()
+    {
+        AutoCalibrator.ResetProgress();
+        AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
+        RebuildAutoFuelMapView();
+        DirtyVersion++;
+    }
+
+    [RelayCommand]
+    private void ToggleEcuO2ClosedLoop()
+    {
+        string paramName = O2ClosedLoopTempParam.Trim();
+        if (string.IsNullOrWhiteSpace(paramName)) return;
+
+        try
+        {
+            if (!IsEcuO2ClosedLoopEnabled)
+            {
+                if (_savedOriginalO2TempThreshold == null)
+                {
+                    double orig = _target.ReadScalar(paramName);
+                    _savedOriginalO2TempThreshold = orig < 130.0 ? orig : 40.0;
+                }
+
+                _target.WriteScalar(paramName, O2ForceOpenLoopTempC);
+                StatusMessage = $"已將 {paramName} 設為 {O2ForceOpenLoopTempC:F1} °C（強制開迴路 Open-Loop，已備份原值 {_savedOriginalO2TempThreshold:F1} °C）";
+            }
+            else
+            {
+                double restoreVal = _savedOriginalO2TempThreshold ?? 40.0;
+                _target.WriteScalar(paramName, restoreVal);
+                StatusMessage = $"已將 {paramName} 還原為 {restoreVal:F1} °C（恢復 ECU 含氧閉迴路）";
+            }
+
+            RefreshDiffList();
+            DirtyVersion++;
+        }
+        catch (Exception ex)
+        {
+            IsEcuO2ClosedLoopEnabled = !IsEcuO2ClosedLoopEnabled;
+            MessageBox.Show($"切換閉迴路溫度門檻失敗（請確認參數 {paramName} 是否已載入）：\n{ex.Message}",
+                "閉迴路溫度門檻控制", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
+    private void SmoothAutoFuelMap() => RunSmoothModeA(0, 0, 0, 0, hasSelection: false);
+
+    public void RunSmoothModeA(int minR, int maxR, int minC, int maxC, bool hasSelection)
+    {
+        if (AutoCalibrator.CompletedCellCount == 0)
+        {
+            MessageBox.Show("目前尚無已達標（亮綠色）的錨點格點。\n請先完成部分工況點自動標定後，或改用「B:圈選自由平滑」。",
+                "方式 A：錨定平滑", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var meta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+        if (meta == null) return;
+
+        double[,] beforeMap = _target.ReadMap2D(meta.Name);
+        if (!hasSelection)
+        {
+            minR = 0; maxR = beforeMap.GetLength(0) - 1;
+            minC = 0; maxC = beforeMap.GetLength(1) - 1;
+        }
+
+        int changed = AutoCalibrator.SmoothMapRegion(_target, minR, maxR, minC, maxC, lockCompletedAnchors: true, iterations: 2, blendStrength: 0.7);
+        if (changed > 0)
+        {
+            double[,] afterMap = _target.ReadMap2D(meta.Name);
+            UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, afterMap, "方式 A 錨定平滑");
+        }
+        SyncAfterAutoFuelMapChange();
+        string scope = hasSelection ? $"圈選區 [{minR + 1}..{maxR + 1}, {minC + 1}..{maxC + 1}]" : "全表";
+        StatusMessage = $"[方式 A 錨定平滑] 已處理 {scope}（鎖定綠格不變，平滑過渡 {changed} 格並寫入目標）";
+    }
+
+    public void RunSmoothModeB(int minR, int maxR, int minC, int maxC, bool hasSelection)
+    {
+        if (!hasSelection)
+        {
+            MessageBox.Show("請先用滑鼠在下方 MAP 表格拖曳圈選要局部平滑的範圍（建議至少 2×2、3×3 或單列/單欄 ≥ 3 格）。",
+                "方式 B：圈選區自由平滑", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var meta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+        if (meta == null) return;
+
+        double[,] beforeMap = _target.ReadMap2D(meta.Name);
+        int changed = AutoCalibrator.SmoothMapRegion(_target, minR, maxR, minC, maxC, lockCompletedAnchors: false, iterations: 2, blendStrength: 0.65);
+        if (changed > 0)
+        {
+            double[,] afterMap = _target.ReadMap2D(meta.Name);
+            UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, afterMap, "方式 B 自由平滑");
+        }
+        SyncAfterAutoFuelMapChange();
+        StatusMessage = $"[方式 B 自由平滑] 已平滑圈選區 [{minR + 1}..{maxR + 1}, {minC + 1}..{maxC + 1}]（共 {changed} 格更新至目標）";
+    }
+
+    [RelayCommand]
+    public void ApplyAutoFuelMapEdits()
+    {
+        if (AutoFuelMapView?.Table is not DataTable dt) return;
+        var meta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+        if (meta == null) return;
+
+        double[,] beforeMap = _target.ReadMap2D(meta.Name);
+        int rows = dt.Rows.Count;
+        int cols = dt.Columns.Count - 1;
+        double[,] newMap = new double[rows, cols];
+
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                object val = dt.Rows[r][c + 1];
+                newMap[r, c] = val is double d ? d : Convert.ToDouble(val, CultureInfo.InvariantCulture);
+            }
+        }
+
+        UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, newMap, "自動標定表手動編輯/貼上");
+        _target.WriteMap2D(meta.Name, newMap);
+        SyncAfterAutoFuelMapChange();
+        StatusMessage = $"已將 {meta.Name} 的手動編輯 / 貼上數值寫入目標";
+    }
+
+    [RelayCommand]
+    private void UndoCalibration()
+    {
+        if (UndoRedo.Undo(_target, out string? param, out string msg))
+        {
+            if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
+                RebuildAutoFuelMapView();
+            if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
+                LoadSelectedParameterToEditor(param);
+            RefreshDiffList();
+            DirtyVersion++;
+            AutoFuelVisualVersion++;
+            if (param != null) RaiseMapDataUpdated(param);
+        }
+        StatusMessage = msg;
+    }
+
+    [RelayCommand]
+    private void RedoCalibration()
+    {
+        if (UndoRedo.Redo(_target, out string? param, out string msg))
+        {
+            if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
+                RebuildAutoFuelMapView();
+            if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
+                LoadSelectedParameterToEditor(param);
+            RefreshDiffList();
+            DirtyVersion++;
+            AutoFuelVisualVersion++;
+            if (param != null) RaiseMapDataUpdated(param);
+        }
+        StatusMessage = msg;
+    }
+
+    protected void SyncAfterAutoFuelMapChange()
+    {
+        RebuildAutoFuelMapView();
+        if (string.Equals(SelectedParameterName, AutoFuelTargetMapName, StringComparison.OrdinalIgnoreCase))
+            LoadSelectedParameterToEditor(AutoFuelTargetMapName);
+        RefreshDiffList();
+        DirtyVersion++;
+        AutoFuelVisualVersion++;
+        RaiseMapDataUpdated(AutoFuelTargetMapName.Trim());
+    }
+
+    protected void SyncAutoFuelConfigFromUi()
+    {
+        var cfg = AutoCalibrator.Config;
+        cfg.SourceMode = (FuelCalSourceMode)AutoFuelSourceModeIndex;
+        cfg.TargetFuelMapName = AutoFuelTargetMapName.Trim();
+        cfg.TargetLambdaMapName = AutoFuelLambdaMapName.Trim();
+        cfg.MeasuredAfrChannel = AutoFuelAfrChannelName.Trim();
+        cfg.StoichAfr = AutoFuelStoichAfr;
+        cfg.RpmTolerance = AutoFuelRpmTol;
+        cfg.TpsTolerancePct = AutoFuelTpsTol;
+        cfg.HoldTimeSec = AutoFuelHoldSec;
+        cfg.PositiveDeadbandPct = AutoFuelPosDeadbandPct;
+        cfg.NegativeDeadbandPct = AutoFuelNegDeadbandPct;
+        cfg.MaxValidErrorPct = AutoFuelMaxErrPct;
+        cfg.LearningGain = AutoFuelGain;
+        cfg.MaxStepChangePct = AutoFuelMaxStepPct;
+        cfg.EnableAutoLogSave = AutoFuelEnableLogSave;
+        cfg.LogDurationSec = AutoFuelLogDurationSec;
+        cfg.LogFormat = AutoFuelLogFormatIndex == 1 ? IncaRecordFormat.MDF3_DAT : IncaRecordFormat.MDF4_MF4;
+        cfg.LogFileNamePattern = AutoFuelLogPattern;
+        cfg.LogOutputDirectory = AutoFuelLogFolder;
+    }
+
+    [RelayCommand]
+    private void LoadA2lIndex()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "選擇專案 A2L 檔案 (同步索引量測變數與 MAP 標定中文說明)",
+            Filter = "ASAM MCD-2MC 描述檔 (*.a2l;*.txt)|*.a2l;*.txt|所有檔案 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var entries = A2lMeasurementIndex.ParseAll(dlg.FileName, out var charEntries);
+            _allA2lMeasurements = entries;
+            FilterA2lMeasurements(NewIncaChannelName);
+            RefreshKpiAvailableChannelsFromA2l(entries);
+            SyncChannelsWithLoadedA2l(entries);
+
+            if (LoadedFileName == "內建預設參數" || LoadedFileName.StartsWith("離線模式", StringComparison.Ordinal))
+            {
+                _calibration.Document.Parameters.Clear();
+                foreach (var c in charEntries)
+                {
+                    _calibration.Document.Parameters[c.Name] = new CalibrationParameter
+                    {
+                        Name = c.Name,
+                        Kind = c.Kind,
+                        LongName = c.Description
+                    };
+                }
+            }
+
+            RefreshParameterIndex();
+            if (!string.IsNullOrWhiteSpace(SelectedParameterName))
+                LoadSelectedParameterToEditor(SelectedParameterName);
+
+            OnAutoFuelMapsSyncRequested();
+            RebuildAutoFuelMapView();
+
+            LoadedA2lFileName = Path.GetFileName(dlg.FileName);
+            StatusMessage = $"✅ 已載入 {LoadedA2lFileName}（量測變數 {entries.Count:N0} 個、標定參數 {charEntries.Count:N0} 個），8×3 卡片與右側選單已同步更新";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"讀取 A2L 清單失敗：{ex.Message}", "A2L 解析錯誤", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void SyncChannelsWithLoadedA2l(List<A2lMeasureEntry> a2lEntries)
+    {
+        var validNames = new HashSet<string>(a2lEntries.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ch in DaqChannels)
+        {
+            bool isExternalHw = ch.DeviceName.Contains("ES", StringComparison.OrdinalIgnoreCase) ||
+                                ch.Name.Contains("AFR", StringComparison.OrdinalIgnoreCase);
+
+            bool exists = isExternalHw || validNames.Contains(ch.Name);
+            ch.IsAvailableInA2l = exists;
+
+            if (!exists)
+            {
+                ch.IsSelected = false;
+                ch.LinkStatus = "不在目前 A2L";
+                OnChannelMarkedMissing(ch.Name);
+
+                foreach (var slot in KpiSlots)
+                {
+                    if (string.Equals(slot.SelectedChannelName, ch.Name, StringComparison.OrdinalIgnoreCase))
+                        slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+                }
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void ImportChineseDictionary()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "匯入 A2L/DCM 中文參數對照字典 (.json)",
+            Filter = "JSON 字典檔 (*.json;*.txt)|*.json;*.txt|所有檔案 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            int count = EcuVariableChineseDictionary.ImportDictionaryFile(dlg.FileName);
+            if (count == 0) return;
+
+            RefreshParameterIndex();
+            if (!string.IsNullOrWhiteSpace(SelectedParameterName))
+                LoadSelectedParameterToEditor(SelectedParameterName);
+
+            foreach (var ch in DaqChannels)
+                ch.Description = EcuVariableChineseDictionary.ResolveChineseDescription(ch.Name, ch.Description);
+
+            RefreshKpiSlots();
+            StatusMessage = $"已匯入 {count:N0} 筆中文參數對照並儲存至 a2l_zh_dict.json";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"匯入字典失敗（請確認為有效 JSON 格式）：\n{ex.Message}",
+                "匯入中文字典", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    public void FilterA2lMeasurements(string keyword)
+    {
+        FilteredA2lMeasurements.Clear();
+        string kw = keyword?.Trim() ?? string.Empty;
+
+        var matched = string.IsNullOrEmpty(kw)
+            ? _allA2lMeasurements.Take(80)
+            : _allA2lMeasurements
+                .Where(x => WildcardMatcher.IsMatch(x.Name, kw) ||
+                            WildcardMatcher.IsMatch(x.Description, kw))
+                .OrderBy(x => !x.Name.StartsWith(kw.TrimStart('*'), StringComparison.OrdinalIgnoreCase))
+                .Take(100);
+
+        foreach (var item in matched)
+            FilteredA2lMeasurements.Add(item);
+    }
+
+    [RelayCommand]
+    private void RemoveWatchChannel(DaqChannelItem? channel)
+    {
+        if (channel == null) return;
+        string targetName = channel.Name;
+
+        foreach (var slot in KpiSlots)
+        {
+            if (string.Equals(slot.SelectedChannelName, targetName, StringComparison.OrdinalIgnoreCase))
+                slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+        }
+
+        for (int i = DaqChannels.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(DaqChannels[i].Name, targetName, StringComparison.OrdinalIgnoreCase))
+                DaqChannels.RemoveAt(i);
+        }
+
+        for (int i = KpiChannelOptions.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(KpiChannelOptions[i].Name, targetName, StringComparison.OrdinalIgnoreCase))
+                KpiChannelOptions.RemoveAt(i);
+        }
+
+        DaqRecorder.RemoveChannel(targetName);
+        ApplyWatchFilter();
+        SaveCustomChannels();
+        StatusMessage = $"已從右側清單與 3×8 選單徹底移除：{targetName}";
+    }
+
+    public void OnChannelDescriptionUpdated(DaqChannelItem ch)
+    {
+        EcuVariableChineseDictionary.SaveUserOverride(ch.Name, ch.Description);
+        SaveCustomChannels();
+        RefreshKpiSlots();
+        StatusMessage = $"已更新變數「{ch.Name}」中文說明：{ch.Description}";
+    }
+
+    [RelayCommand]
+    private void AddIncaWatchChannel()
+    {
+        string raw = NewIncaChannelName?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return;
+
+        int dashIdx = raw.IndexOf(" — ", StringComparison.Ordinal);
+        string name = dashIdx > 0 ? raw.Substring(0, dashIdx).Trim() : raw;
+        string a2lDesc = dashIdx > 0 ? raw.Substring(dashIdx + 3).Trim() : string.Empty;
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        if (!OnValidateNewWatchChannel(name, out string resolvedName, out string devName, out string unit))
+            return;
+
+        if (string.IsNullOrWhiteSpace(a2lDesc))
+        {
+            var a2lEntry = _allA2lMeasurements.FirstOrDefault(e => string.Equals(e.Name, resolvedName, StringComparison.OrdinalIgnoreCase));
+            if (a2lEntry != null) a2lDesc = a2lEntry.Description;
+        }
+
+        string finalDesc = EcuVariableChineseDictionary.ResolveChineseDescription(resolvedName, a2lDesc);
+        var ch = DaqRecorder.RegisterOrUpdateDynamicChannel(resolvedName, devName, unit, finalDesc);
+        ch.IsCustomAdded = true;
+        ch.IsSelected = true;
+        if (!DaqChannels.Contains(ch))
+            DaqChannels.Add(ch);
+
+        ApplyWatchFilter();
+        if (!KpiChannelOptions.Any(c => string.Equals(c.Name, ch.Name, StringComparison.OrdinalIgnoreCase)))
+            RebuildKpiChannelOptions();
+        SaveCustomChannels();
+        NewIncaChannelName = string.Empty;
+        StatusMessage = $"已新增量測變數：{resolvedName} [{devName}] ({unit})，現在可於 8×3 卡片選單選用";
+    }
+
+    [RelayCommand]
+    private void ResetWatchMinMax()
+    {
+        foreach (var ch in DaqChannels)
+            ch.ResetMinMax();
+        StatusMessage = "已重置所有監控變數的 Min / Max 紀錄";
+    }
+
+    protected void OnStateSampled(EcuState state)
+    {
+        DaqRecorder.RecordSample(state);
+
+        double? extAfr = null;
+        if (UseExternalAfrMode)
+        {
+            var afrCh = DaqChannels.FirstOrDefault(c =>
+                string.Equals(c.Name, ExternalAfrChannelName, StringComparison.OrdinalIgnoreCase));
+            if (afrCh != null)
+                extAfr = afrCh.CurrentValue;
+        }
+        AutoTune.RecordSampleWithExternalAfr(state, extAfr);
+
+        if (++_autoTuneUiCounter % 10 != 0) return;
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted) return;
+
+        dispatcher.BeginInvoke(() =>
+        {
+            OnStateSampledTargetUiUpdate(state);
+            DaqStatusText = $"已錄製 {DaqRecorder.RecordedSampleCount} 筆樣本";
+
+            var (ok, avgPct, mult) = AutoTune.GetOverallSuggestion(15);
+            AutoTuneSummaryText = ok
+                ? $"穩態樣本：{AutoTune.TotalValidSamples} 筆 | 整體平均 O2 Trim：{avgPct:+0.00;-0.00;0.00}% | 建議油量倍率：×{mult:F4}"
+                : $"穩態樣本：{AutoTune.TotalValidSamples} 筆（持續穩態閉環採樣中...）";
+
+            AutoTuneTableView = AutoTune.BuildSuggestionTable().DefaultView;
+        });
+    }
+
+    [RelayCommand]
+    private void ExportDaqCsv()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "匯出 DAQ 數據紀錄 (CSV)",
+            Filter = "CSV 數據檔 (*.csv)|*.csv",
+            FileName = $"MSE8_DAQ_{DateTime.Now:yyyyMMdd_HHmmss}.csv",
+            InitialDirectory = AppContext.BaseDirectory
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        int rows = DaqRecorder.ExportCsv(dlg.FileName, selectedChannelsOnly: false);
+        StatusMessage = $"已匯出 DAQ CSV：{Path.GetFileName(dlg.FileName)}（共 {rows} 筆時間樣本）";
+    }
+
+    [RelayCommand]
+    private void ClearDaqLog()
+    {
+        DaqRecorder.Clear();
+        DaqStatusText = "已錄製 0 筆樣本";
+        RaiseChartCleared();
+    }
+
+    [RelayCommand]
+    protected void RefreshDiffList()
+    {
+        DiffEntries.Clear();
+        foreach (var entry in DiffService.ComputeAllDiffs(_calibration))
+            DiffEntries.Add(entry);
+        ModifiedCellCount = DiffEntries.Count;
+    }
+
+    [RelayCommand]
+    private void RevertSelectedParameter()
+    {
+        if (string.IsNullOrWhiteSpace(SelectedParameterName)) return;
+
+        if (DiffService.RevertParameter(_calibration, SelectedParameterName))
+        {
+            var meta = _target.GetParameterMetadata(SelectedParameterName);
+            if (meta != null)
+            {
+                if (meta.Kind == DcmBlockKind.Festwert && !meta.IsTextValue)
+                    _target.WriteScalar(meta.Name, meta.ScalarValue);
+                else if (meta.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie)
+                    _target.WriteCurve1D(meta.Name, meta.Values1D);
+                else if (meta.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+                    _target.WriteMap2D(meta.Name, meta.Values2D);
+            }
+
+            LoadSelectedParameterToEditor(SelectedParameterName);
+            RefreshDiffList();
+            DirtyVersion++;
+            StatusMessage = $"已將 {SelectedParameterName} 還原為載入 .dcm 的原始值並寫回目標";
+        }
+    }
+
+    [RelayCommand]
+    private void RevertAllParameters()
+    {
+        var changedNames = DiffService.ComputeAllDiffs(_calibration)
+            .Select(d => d.ParameterName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var name in changedNames)
+        {
+            DiffService.RevertParameter(_calibration, name);
+            var meta = _target.GetParameterMetadata(name);
+            if (meta == null) continue;
+
+            if (meta.Kind == DcmBlockKind.Festwert && !meta.IsTextValue)
+                _target.WriteScalar(meta.Name, meta.ScalarValue);
+            else if (meta.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie)
+                _target.WriteCurve1D(meta.Name, meta.Values1D);
+            else if (meta.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+                _target.WriteMap2D(meta.Name, meta.Values2D);
+        }
+
+        if (!string.IsNullOrEmpty(SelectedParameterName))
+            LoadSelectedParameterToEditor(SelectedParameterName);
+
+        RefreshDiffList();
+        DirtyVersion++;
+        StatusMessage = $"已將全部 {changedNames.Count} 個已修改參數還原為 .dcm 原始值並同步寫回目標";
+    }
+
+    [RelayCommand]
+    private void SetCurrentAsBaseline()
+    {
+        DiffService.CaptureBaseline(_calibration);
+        RefreshDiffList();
+        DirtyVersion++;
+        StatusMessage = "已將目前所有參數數值設為新的比對基準（清除黃底標記）";
+    }
+
+    [RelayCommand]
+    private void ResetAutoTune()
+    {
+        AutoTune.Reset();
+        AutoTuneTableView = AutoTune.BuildSuggestionTable().DefaultView;
+        AutoTuneSummaryText = "穩態樣本數：0（已重置統計）";
+    }
+
+    [RelayCommand]
+    private void ApplyAutoTuneToKrkte()
+    {
+        var (ok, avgPct, mult) = AutoTune.GetOverallSuggestion(15);
+        if (!ok)
+        {
+            MessageBox.Show("穩態閉環樣本數不足（至少需 15 筆），請在熱車穩定工況下多運行幾秒。",
+                "Auto-Tune 輔助", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        double oldKrkte = _target.ReadScalar("KRKTE");
+        double newKrkte = Math.Round(oldKrkte * mult, 6);
+        _target.WriteScalar("KRKTE", newKrkte);
+        RefreshDiffList();
+        DirtyVersion++;
+        AutoTune.Reset();
+
+        if (string.Equals(SelectedParameterName, "KRKTE", StringComparison.OrdinalIgnoreCase))
+            LoadSelectedParameterToEditor("KRKTE");
+
+        StatusMessage = $"Auto-Tune 已套用：KRKTE 由 {oldKrkte:F5} 修正為 {newKrkte:F5} ({avgPct:+0.00;-0.00}%)，已標記為待匯出差異";
+    }
+
+    [RelayCommand]
+    private void LoadDcm()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "選擇 ETAS DCM 標定檔案",
+            Filter = "ETAS DCM 檔案 (*.dcm;*.txt)|*.dcm;*.txt|所有檔案 (*.*)|*.*",
+            InitialDirectory = AppContext.BaseDirectory
+        };
+
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            bool wasRunning = OnBeforeDcmLoad();
+
+            var doc = DcmParser.ParseFile(dlg.FileName);
+            if (doc.Parameters.Count == 0)
+            {
+                MessageBox.Show("此檔案內未解析到任何有效 ETAS DCM 標定參數，請確認是否選錯檔案。",
+                    "非有效 DCM 檔案", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            _calibration.LoadFromDocument(doc);
+            LoadedFileName = Path.GetFileName(dlg.FileName);
+
+            RefreshParameterIndex();
+            OnAfterDcmLoad(wasRunning);
+            DiffService.CaptureBaseline(_calibration);
+            RefreshDiffList();
+            RebuildAutoFuelMapView();
+            DirtyVersion++;
+
+            StatusMessage = $"已載入 {LoadedFileName}（共 {doc.Parameters.Count} 個參數 | " +
+                            $"KFMDS={_calibration.KFMDS.SizeX}x{_calibration.KFMDS.SizeY}, " +
+                            $"KFMRES={_calibration.KFMRES.SizeX}x{_calibration.KFMRES.SizeY}）";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"DCM 解析失敗：\n{ex.Message}", "載入錯誤", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    [RelayCommand]
+    private void ExportDcm()
+    {
+        var dlg = new SaveFileDialog
+        {
+            Title = "匯出 ETAS DCM 標定檔案",
+            Filter = "ETAS DCM 檔案 (*.dcm)|*.dcm|文字檔案 (*.txt)|*.txt",
+            FileName = "MSE8_Calibrated_Export.dcm",
+            InitialDirectory = AppContext.BaseDirectory
+        };
+
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            _target.ExportDcm(dlg.FileName);
+            DiffService.CaptureBaseline(_calibration);
+            RefreshDiffList();
+            DirtyVersion++;
+            StatusMessage = $"已無損匯出 DCM：{Path.GetFileName(dlg.FileName)}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"DCM 匯出失敗：\n{ex.Message}", "匯出錯誤", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    [RelayCommand]
+    private void ApplySelectedParameter()
+    {
+        if (string.IsNullOrWhiteSpace(SelectedParameterName)) return;
+
+        var meta = _target.GetParameterMetadata(SelectedParameterName);
+        if (meta == null) return;
+
+        try
+        {
+            if (meta.Kind == DcmBlockKind.Festwert && !meta.IsTextValue)
+            {
+                if (!double.TryParse(SelectedScalarText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double val))
+                {
+                    MessageBox.Show($"「{SelectedScalarText}」不是有效的數字（請使用半形小數點 . ）。",
+                        "數值格式錯誤", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                if (_currentLimits is { } lim && (val < lim.HardMin - 1e-9 || val > lim.HardMax + 1e-9))
+                {
+                    MessageBox.Show(
+                        $"輸入值 {val:G6} 超出 INCA 允許範圍！\n\n" +
+                        $"參數 {meta.Name} 的合法範圍為：\n" +
+                        $"最小值：{lim.HardMin:G6}\n最大值：{lim.HardMax:G6}",
+                        "超出 A2L 硬體上下限", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                double beforeScalar = _target.ReadScalar(meta.Name);
+                _target.WriteScalar(meta.Name, val);
+                double actualVal = _target.ReadScalar(meta.Name);
+                UndoRedo.RecordScalarChange(meta.Name, beforeScalar, actualVal, "修改標量");
+                SelectedScalarText = actualVal.ToString("G9", CultureInfo.InvariantCulture);
+
+                RefreshDiffList();
+                DirtyVersion++;
+                StatusMessage = $"已更新標量 {meta.Name} = {actualVal:G6}";
+                return;
+            }
+            else if (meta.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie)
+            {
+                if (SelectedTableView == null) return;
+                var table = SelectedTableView.Table!;
+                double[] before1D = _target.ReadCurve1D(meta.Name);
+                double[] newVals = new double[meta.Values1D.Length];
+                for (int i = 0; i < newVals.Length && i < table.Rows.Count; i++)
+                    newVals[i] = ParseCell(table.Rows[i][1], meta.Values1D[i]);
+
+                UndoRedo.Record1DChange(meta.Name, meta.Kind, before1D, newVals, "修改 1D 曲線");
+                _target.WriteCurve1D(meta.Name, newVals);
+                RaiseMapDataUpdated(meta.Name);
+                StatusMessage = $"已更新 1D 曲線 {meta.Name}（{newVals.Length} 點）";
+            }
+            else if (meta.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+            {
+                if (SelectedTableView == null) return;
+                var table = SelectedTableView.Table!;
+                double[,] before2D = _target.ReadMap2D(meta.Name);
+                int rows = before2D.GetLength(0);
+                int cols = before2D.GetLength(1);
+                double[,] newMap = new double[rows, cols];
+
+                for (int r = 0; r < rows && r < table.Rows.Count; r++)
+                {
+                    for (int c = 0; c < cols && (c + 1) < table.Columns.Count; c++)
+                        newMap[r, c] = ParseCell(table.Rows[r][c + 1], before2D[r, c]);
+                }
+                UndoRedo.Record2DChange(meta.Name, meta.Kind, before2D, newMap, "修改 2D MAP");
+                _target.WriteMap2D(meta.Name, newMap);
+                if (string.Equals(meta.Name, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    RebuildAutoFuelMapView();
+                RaiseMapDataUpdated(meta.Name);
+                StatusMessage = $"已更新 2D Map {meta.Name}（{cols} x {rows}）";
+            }
+
+            RefreshDiffList();
+            DirtyVersion++;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"參數寫入失敗：\n{ex.Message}", "寫入錯誤", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    protected void ApplySnapshotToUi(SimulationSnapshot s)
+    {
+        SimTimeText = $"{s.TimeSec:F2} s";
+        RpmText = $"{s.Rpm:F0} rpm";
+        TargetRpmText = $"{s.TargetRpm:F0} rpm";
+        IscText = $"{s.IscDutyPct:F1} % ({s.IscSteps:F0} 步)";
+        IgnitionText = $"{s.IgnitionDeg:F1}° (η={s.IgnitionEfficiency * 100.0:F0}%)";
+        LoadText = $"{s.LoadRlPct:F1} % ({s.AirMassKgH:F2} kg/h)";
+        InjPulseText = $"{s.InjPulseEffectiveMs:F2} ms";
+        O2Text = $"{s.O2VoltageV:F2} V | fr={s.O2CorrectionFr:F3} | λ={s.LambdaActual:F3}";
+        TorqueText = $"mi={s.TorqueActualPct:F1}% | md={s.TorqueDragPct:F1}% | res={s.TorqueReservePct:F1}%";
+        IsIdleFlag = s.IsIdle;
+        IsO2LoopFlag = s.IsO2ClosedLoop;
+
+        string gearTag = s.GearRange switch
+        {
+            AtvGearRange.Neutral => "N檔",
+            AtvGearRange.High => "H檔",
+            AtvGearRange.Low => "L檔",
+            AtvGearRange.Reverse => "R檔",
+            _ => "H檔"
+        };
+        string clutchState = s.GearRange == AtvGearRange.Neutral
+            ? "空檔切離"
+            : (s.IsClutchDisengaged ? "離合分離" : $"CVT比 {s.CvtRatio:F2}");
+        TempAndSpeedText = $"{s.EngineTempC:F1}°C | {s.VehicleSpeedKmh:F0} km/h [{gearTag} | {clutchState}]";
+        EnrichmentText = $"fstns={s.Fstns:F2} | fwl={s.Fwl:F2} | λ_sol={s.LambdaTarget:F2}";
+        TransientAndProtectText = $"油膜 rkukg={s.RkukgPct:+0.0;-0.0;0.0}% | 爆震退角={s.KnockRetardDeg:F1}° | IAT退角={s.IatRetardDeg:F1}°";
+
+        var flags = new List<string>();
+        if (s.IsCranking) flags.Add("起動作動 B_st");
+        if (s.IsStartEnd) flags.Add("運轉 B_stend");
+        if (s.IsIdle) flags.Add("怠速 B_ll");
+        if (s.IsWot) flags.Add("全油門加濃 B_vl");
+        if (s.IsFuelCutoff) flags.Add("斷油 DFCO B_sa");
+        if (s.IsTransientFuel) flags.Add("過渡補油 B_ukg");
+        if (s.IsKnockActive) flags.Add("爆震退角 B_kr");
+        if (s.IsDewPointPassed) flags.Add("過露點 B_atmtpa");
+        flags.Add(s.IsO2ClosedLoop ? "O2閉環 b_lr=1" : "開環 Open-Loop");
+        StateFlagsText = string.Join("  |  ", flags);
+
+        OnSnapshotEngineTempUpdated(s.EngineTempC);
+    }
+
+    protected void RefreshParameterIndex()
+    {
+        _allParameters.Clear();
+
+        string[] pinned =
+        {
+            "KFMDS", "KFMRES", "KFTFNSOL", "NLL", "PVDN", "PVLDN",
+            "KFMSOLLS", "KFMSWDKQ", "KFZW", "KFZWOP", "KFZWMN",
+            "KRKTE", "TEMIN", "TVUB", "KFRP", "KFRAP", "TKRFLR",
+            "DOLLSABGE", "OLLSAPP", "DZWAPP", "FRKAP", "LAMSOLAPP"
+        };
+
+        var pinnedSet = new HashSet<string>(pinned, StringComparer.OrdinalIgnoreCase);
+
+        void AddItem(string name)
+        {
+            if (ParameterCatalog.TryGet(name, out var doc))
+            {
+                _allParameters.Add(new ParameterListItem(name, doc.ChineseName, $"{name} ({doc.ChineseName})"));
+            }
+            else
+            {
+                string longName = _calibration.Document.Parameters.TryGetValue(name, out var p) ? p.LongName : string.Empty;
+                string zh = EcuVariableChineseDictionary.ResolveChineseDescription(name, longName);
+                string display = (string.IsNullOrWhiteSpace(zh) || zh == "INCA 量測通道") ? name : $"{name} ({zh})";
+                _allParameters.Add(new ParameterListItem(name, zh, display));
+            }
+        }
+
+        foreach (var p in pinned)
+        {
+            if (_calibration.Document.Parameters.ContainsKey(p))
+                AddItem(p);
+        }
+
+        foreach (var name in _calibration.Document.Parameters.Keys
+                     .Where(k => !pinnedSet.Contains(k))
+                     .OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            AddItem(name);
+        }
+
+        ApplyParameterFilter();
+        if (FilteredParameters.Count > 0 && SelectedParameterItem == null)
+            SelectedParameterItem = FilteredParameters[0];
+    }
+
+    protected void ApplyParameterFilter()
+    {
+        FilteredParameters.Clear();
+        string q = ParameterSearchText.Trim();
+
+        int count = 0;
+        foreach (var item in _allParameters)
+        {
+            if (q.Length == 0 ||
+                WildcardMatcher.IsMatch(item.Name, q) ||
+                WildcardMatcher.IsMatch(item.ChineseName, q))
+            {
+                FilteredParameters.Add(item);
+                if (++count >= 300) break;
+            }
+        }
+    }
+
+    protected void LoadSelectedParameterToEditor(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        var p = _target.GetParameterMetadata(name);
+        if (p == null) return;
+
+        SelectedParameterInfo = $"{p.Name} [{p.Kind}] | Func: {p.Function} | Unit: {p.UnitW}" +
+                                (string.IsNullOrEmpty(p.LongName) ? "" : $" | {p.LongName}");
+
+        if (ParameterCatalog.TryGet(p.Name, out var doc))
+        {
+            SelectedParameterChineseName = doc.ChineseName;
+            SelectedParameterFormula = $"公式：{doc.Formula}";
+        }
+        else
+        {
+            string zh = EcuVariableChineseDictionary.ResolveChineseDescription(p.Name, p.LongName);
+            SelectedParameterChineseName = (string.IsNullOrWhiteSpace(zh) || zh == "INCA 量測通道") ? "（未收錄中文說明）" : zh;
+            SelectedParameterFormula = "公式：尚無對應公式說明（可於 ParameterCatalog.cs 擴充）";
+        }
+
+        _currentLimits = null;
+        if (IsOnlineTargetActive && TryGetTargetParameterLimits(p.Name, out var limits))
+        {
+            _currentLimits = limits;
+            string stepInfo = limits.MinIncrement > 0 ? $" | 最小步進：{limits.MinIncrement:G6}" : "";
+            SelectedParameterRangeText =
+                $"INCA 可輸入範圍：[{limits.HardMin:G6} ~ {limits.HardMax:G6}] {p.UnitW}{stepInfo}";
+        }
+        else
+        {
+            SelectedParameterRangeText = IsOnlineTargetActive
+                ? "INCA 可輸入範圍：（此參數無範圍限制資訊）"
+                : "（離線虛擬模擬器模式）";
+        }
+
+        if (IsOnlineTargetConnected)
+        {
+            try
+            {
+                if (TrySyncParameterFromTarget(p, out string syncNote))
+                {
+                    if (!DiffService.HasPopulatedBaseline(p))
+                        DiffService.UpdateParameterBaseline(p);
+                    SelectedParameterInfo = $"{p.Name} [{p.Kind}] | Func: {p.Function} | Unit: {p.UnitW}" +
+                                            (string.IsNullOrEmpty(p.LongName) ? "" : $" | {p.LongName}");
+                    StatusMessage = $"已從 INCA WP 同步 {p.Name} 最新數值 ({syncNote})";
+                }
+                else
+                    StatusMessage = $"⚠ INCA Experiment 中無此參數：{p.Name}（目前顯示本地快取數值）";
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"讀取 INCA 參數 {p.Name} 略過：{ex.Message}";
+            }
+        }
+
+        if (p.Kind == DcmBlockKind.Festwert && !p.IsTextValue)
+        {
+            IsSelectedScalar = true;
+            double scalarVal = IsOnlineTargetActive ? p.ScalarValue : _target.ReadScalar(p.Name);
+            SelectedScalarText = scalarVal.ToString("G9", CultureInfo.InvariantCulture);
+            SelectedTableView = null;
+            return;
+        }
+
+        IsSelectedScalar = false;
+
+        if (p.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie)
+        {
+            var dt = new DataTable();
+            dt.Columns.Add(new DataColumn("XAxisCol", typeof(string)) { Caption = $"X ({p.UnitX})", ReadOnly = true });
+            dt.Columns.Add(new DataColumn("WValCol", typeof(double)) { Caption = $"W ({p.UnitW})" });
+
+            double[] vals = IsOnlineTargetActive ? p.Values1D : _target.ReadCurve1D(p.Name);
+            for (int i = 0; i < vals.Length; i++)
+            {
+                string xLabel = (p.AxisX != null && i < p.AxisX.Length)
+                    ? p.AxisX[i].ToString("G6", CultureInfo.InvariantCulture)
+                    : i.ToString();
+                dt.Rows.Add(xLabel, Math.Round(vals[i], 6));
+            }
+            SelectedTableView = dt.DefaultView;
+        }
+        else if (p.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+        {
+            var dt = new DataTable();
+            dt.Columns.Add(new DataColumn("YAxisCol", typeof(string))
+            {
+                Caption = $"Y\\X ({p.UnitY}\\{p.UnitX})",
+                ReadOnly = true
+            });
+
+            double[,] map = IsOnlineTargetActive ? p.Values2D : _target.ReadMap2D(p.Name);
+            int rows = map.GetLength(0);
+            int cols = map.GetLength(1);
+
+            for (int c = 0; c < cols; c++)
+            {
+                string xHeader = (p.AxisX != null && c < p.AxisX.Length)
+                    ? p.AxisX[c].ToString("G5", CultureInfo.InvariantCulture)
+                    : $"X{c}";
+                dt.Columns.Add(new DataColumn($"X_{c}", typeof(double)) { Caption = xHeader });
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                var row = dt.NewRow();
+                row[0] = (p.AxisY != null && r < p.AxisY.Length)
+                    ? p.AxisY[r].ToString("G5", CultureInfo.InvariantCulture)
+                    : $"Y{r}";
+                for (int c = 0; c < cols; c++)
+                    row[c + 1] = Math.Round(map[r, c], 5);
+                dt.Rows.Add(row);
+            }
+            SelectedTableView = dt.DefaultView;
+        }
+        else
+        {
+            SelectedTableView = null;
+        }
+    }
+
+    private static double ParseCell(object? cellObj, double fallback)
+    {
+        if (cellObj == null || cellObj == DBNull.Value) return fallback;
+        if (cellObj is double d) return d;
+        return double.TryParse(cellObj.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+            ? parsed
+            : fallback;
+    }
+
+    public abstract void Dispose();
+}

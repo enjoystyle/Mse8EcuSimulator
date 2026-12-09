@@ -6,138 +6,11 @@ using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using Mse8EcuSimulator.Services;
 using Mse8EcuSimulator.ViewModels;
 
 namespace Mse8EcuSimulator;
 
-public partial class MainWindow : Window
-{
-    private readonly MainViewModel _vm;
-
-    public MainWindow()
-    {
-        InitializeComponent();
-        _vm = new MainViewModel();
-        DataContext = _vm;
-        Loaded += OnMainWindowLoaded;
-    }
-
-    private async void OnMainWindowLoaded(object sender, RoutedEventArgs e)
-    {
-        Loaded -= OnMainWindowLoaded;
-        if (App.AutoDiagSeconds > 0)
-        {
-            try
-            {
-                await _vm.RunAutoDiagnosticAsync(App.AutoDiagSeconds);
-            }
-            finally
-            {
-                Close();
-                Application.Current?.Shutdown(0);
-            }
-        }
-    }
-
-    protected override void OnClosed(EventArgs e)
-    {
-        _vm.Dispose();
-        base.OnClosed(e);
-    }
-}
-
-public sealed class CellDirtyToBrushConverter : System.Windows.Data.IMultiValueConverter
-{
-    private static readonly System.Windows.Media.Brush CompletedGreenBrush =
-        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(134, 239, 172)); // 亮綠 (#86EFAC)
-    private static readonly System.Windows.Media.Brush ActiveYellowBrush =
-        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(253, 224, 71));  // 亮黃 (#FDE047)
-    private static readonly System.Windows.Media.Brush DirtyYellowBrush =
-        new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(254, 249, 195)); // 淡黃 (#FEF9C3)
-
-    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
-    {
-        if (values.Length < 4 ||
-            values[0] is not DataRowView rowView ||
-            values[1] is not DataGridColumn col ||
-            values[2] is not MainViewModel vm)
-            return DependencyProperty.UnsetValue;
-
-        if (string.IsNullOrEmpty(vm.SelectedParameterName))
-            return DependencyProperty.UnsetValue;
-
-        var meta = vm.CalibrationMetaLookup(vm.SelectedParameterName);
-        if (meta == null) return DependencyProperty.UnsetValue;
-
-        int rowIdx = rowView.Row.Table.Rows.IndexOf(rowView.Row);
-        int colIdx = col.DisplayIndex - 1;
-
-        if (colIdx >= 0)
-        {
-            var calState = vm.AutoCalibrator.GetCellState(meta.Name, rowIdx, colIdx);
-            if (calState == CellCalState.Completed) return CompletedGreenBrush;
-            if (calState is CellCalState.Stabilizing or CellCalState.Adjusting) return ActiveYellowBrush;
-        }
-
-        bool isDirty = vm.DiffService.IsTableCellModified(meta, rowIdx, col.DisplayIndex);
-        return isDirty ? DirtyYellowBrush : DependencyProperty.UnsetValue;
-    }
-
-    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-}
-
-/// <summary>
-/// 專門給「自動基礎油量標定」內嵌 MAP 表格使用的四色狀態高亮轉換器：
-/// 亮綠 (#86EFAC) = 已達標 | 亮黃 (#FDE047) = 穩態計時/修正中 | 淺藍 (#BAE6FD) = 目前工況游標 | 白 = 尚未調整
-/// </summary>
-public sealed class AutoFuelCellBrushConverter : System.Windows.Data.IMultiValueConverter
-{
-    private static readonly System.Windows.Media.Brush CompletedGreenBrush = CreateFrozenBrush(134, 239, 172); // #86EFAC
-    private static readonly System.Windows.Media.Brush ActiveYellowBrush = CreateFrozenBrush(253, 224, 71);    // #FDE047
-    private static readonly System.Windows.Media.Brush CursorBlueBrush = CreateFrozenBrush(186, 230, 253);     // #BAE6FD
-
-    private static System.Windows.Media.Brush CreateFrozenBrush(byte r, byte g, byte b)
-    {
-        var br = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
-        br.Freeze();
-        return br;
-    }
-
-    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
-    {
-        if (values.Length < 3 ||
-            values[0] is not DataGridCell cell ||
-            values[1] is not MainViewModel vm)
-        {
-            return DependencyProperty.UnsetValue;
-        }
-
-        if (cell.DataContext is not DataRowView rowView || cell.Column is not DataGridColumn col)
-            return DependencyProperty.UnsetValue;
-
-        int rowIdx = rowView.Row.Table.Rows.IndexOf(rowView.Row);
-        int colIdx = col.DisplayIndex - 1;
-        if (colIdx < 0) return DependencyProperty.UnsetValue;
-
-        string mapName = vm.AutoFuelTargetMapName.Trim();
-        var calState = vm.AutoCalibrator.GetCellState(mapName, rowIdx, colIdx);
-        if (calState == CellCalState.Completed) return CompletedGreenBrush;
-        if (calState is CellCalState.Stabilizing or CellCalState.Adjusting) return ActiveYellowBrush;
-
-        var cursor = vm.AutoCalibrator.CurrentCursorCell;
-        if (cursor.Row == rowIdx && cursor.Col == colIdx)
-            return CursorBlueBrush;
-
-        return DependencyProperty.UnsetValue;
-    }
-
-    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-}
-
-internal static class GridEditHelper
+public static class GridEditHelper
 {
     public static void ApplyColumnCaption(object sender, DataGridAutoGeneratingColumnEventArgs e)
     {
@@ -150,7 +23,7 @@ internal static class GridEditHelper
         }
     }
 
-    public static void ApplyBatchOperation(MainViewModel vm, DataGrid grid, string operandText, string op)
+    public static void ApplyBatchOperation(CalibrationEditorViewModelBase vm, DataGrid grid, string operandText, string op)
     {
         if (!double.TryParse(operandText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double operand))
         {
@@ -213,7 +86,7 @@ internal static class GridEditHelper
         }
     }
 
-    public static void HandlePreviewKeyDown(MainViewModel vm, DataGrid grid, System.Windows.Input.KeyEventArgs e)
+    public static void HandlePreviewKeyDown(CalibrationEditorViewModelBase vm, DataGrid grid, System.Windows.Input.KeyEventArgs e)
     {
         if (System.Windows.Input.Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Control)
         {
@@ -230,7 +103,7 @@ internal static class GridEditHelper
         }
     }
 
-    public static void CopySelectedCells(MainViewModel vm, DataGrid grid)
+    public static void CopySelectedCells(CalibrationEditorViewModelBase vm, DataGrid grid)
     {
         grid.CommitEdit(DataGridEditingUnit.Cell, true);
         grid.CommitEdit(DataGridEditingUnit.Row, true);
@@ -291,7 +164,7 @@ internal static class GridEditHelper
         vm.StatusMessage = $"已連同 X/Y 座標軸複製 {maxR - minR + 1}×{maxC - minC + 1} 區塊至剪貼簿 (可直接貼入 Excel / INCA)";
     }
 
-    public static void PasteToSelectedCells(MainViewModel vm, DataGrid grid)
+    public static void PasteToSelectedCells(CalibrationEditorViewModelBase vm, DataGrid grid)
     {
         if (!Clipboard.ContainsText() || grid.ItemsSource is not DataView dv || dv.Table == null)
             return;
@@ -352,10 +225,9 @@ internal static class GridEditHelper
             for (int cOffset = colStartIdx; cOffset < tokens.Length; cOffset++)
             {
                 int targetCol = startCol + (cOffset - colStartIdx);
-                if (targetCol >= maxCols) break;
+                if (targetCol <= 0 || targetCol >= maxCols) break;
 
-                string cellStr = tokens[cOffset].Trim();
-                if (double.TryParse(cellStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double num))
+                if (double.TryParse(tokens[cOffset].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double num))
                 {
                     dv.Table.Rows[targetRow][targetCol] = Math.Round(num, 6);
                     updatedCount++;
@@ -366,7 +238,7 @@ internal static class GridEditHelper
         if (updatedCount > 0)
         {
             vm.ApplySelectedParameterCommand.Execute(null);
-            vm.StatusMessage = $"已貼上並更新 {updatedCount} 格數值至目標";
+            vm.StatusMessage = $"已貼上 {updatedCount} 格數值並即時寫入目標";
         }
     }
 }

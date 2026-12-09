@@ -13,27 +13,12 @@ using Mse8EcuSimulator.Services;
 
 namespace Mse8EcuSimulator.Targets;
 
-public enum IncaRecordFormat
-{
-    MDF3_DAT, // *.dat
-    MDF4_MF4  // *.mf4
-}
-
-public sealed record DiscoveredMeasureInfo(string Name, string DeviceName, string Unit);
-
-public readonly record struct CalibrationLimitsInfo(
-    double HardMin,
-    double HardMax,
-    double WeakMin,
-    double WeakMax,
-    double MinIncrement);
-
 /// <summary>
 /// ETAS INCA 7.2.4 COM-API 標定與量測目標 (x86 STA Late-Binding)。
 /// 透過 ProgID "Inca.Inca" 連接開啟中的 Experiment，無需在開發機安裝 Interop.Inca.dll 即可編譯。
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class IncaComTarget : ICalibrationTarget, IDisposable
+public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 {
     private readonly CalibrationData _localMirror;
     private readonly Dictionary<string, dynamic> _calElementCache = new(StringComparer.OrdinalIgnoreCase);

@@ -25,7 +25,8 @@ public static class IncaPerfTraceLogger
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (File.Exists(Path.Combine(dir.FullName, "Mse8EcuSimulator.csproj")))
+                if (File.Exists(Path.Combine(dir.FullName, "IncaTuningSuite.sln")) ||
+                    File.Exists(Path.Combine(dir.FullName, "Mse8EcuSimulator.csproj")))
                     return Path.Combine(dir.FullName, "inca_perf_trace.csv");
                 dir = dir.Parent;
             }

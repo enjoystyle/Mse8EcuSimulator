@@ -331,7 +331,7 @@ public sealed class MapAutoCalibrator
         _segmentElapsedSec = 0.0;
 
         // 若已連線至 INCA，優先調用 INCA 內建硬體時間戳 Recorder (MDF3 / MDF4)
-        if (target is IncaComTarget inca && inca.IsConnected && inca.StartIncaRecorder())
+        if (target is IIncaRecorderTarget inca && inca.IsConnected && inca.StartIncaRecorder())
         {
             _usingIncaRecorder = true;
             _isCapturingSegment = true;
@@ -379,7 +379,7 @@ public sealed class MapAutoCalibrator
         {
             try
             {
-                if (_usingIncaRecorder && target is IncaComTarget inca && inca.IsConnected)
+                if (_usingIncaRecorder && target is IIncaRecorderTarget inca && inca.IsConnected)
                 {
                     inca.StopAndSaveIncaRecorder(_pendingDir, _pendingBaseFileName, Config.LogFormat, out _);
                 }

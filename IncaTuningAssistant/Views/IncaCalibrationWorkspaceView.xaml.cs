@@ -15,7 +15,7 @@ namespace Mse8EcuSimulator.Views;
 public partial class IncaCalibrationWorkspaceView : UserControl
 {
     private const double WindowSpanSec = 15.0;
-    private MainViewModel? _vm;
+    private WorkstationViewModel? _vm;
     private readonly List<IYAxis> _extraDaqYAxes = new();
     private MapCurvePreviewWindow? _previewWindow;
 
@@ -34,7 +34,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.MapDataUpdated -= OnMapDataUpdated;
         }
 
-        _vm = e.NewValue as MainViewModel;
+        _vm = e.NewValue as WorkstationViewModel;
         if (_vm != null)
         {
             _vm.ChartPointReceived += OnChartPointReceived;
@@ -271,7 +271,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnEditChannelDescriptionClick(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuItem { DataContext: DaqChannelItem ch } && DataContext is MainViewModel vm)
+        if (sender is MenuItem { DataContext: DaqChannelItem ch } && DataContext is WorkstationViewModel vm)
         {
             string input = Microsoft.VisualBasic.Interaction.InputBox(
                 $"請輸入變數「{ch.Name}」的中文說明：", "自訂中文說明", ch.Description);
@@ -286,7 +286,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnA2lSearchTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (DataContext is MainViewModel vm)
+        if (DataContext is WorkstationViewModel vm)
         {
             vm.FilterA2lMeasurements(CmbA2lSearch.Text);
             if (!string.IsNullOrWhiteSpace(CmbA2lSearch.Text) && vm.FilteredA2lMeasurements.Count > 0)
@@ -308,7 +308,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnAutoFuelCellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
     {
-        if (e.EditAction == DataGridEditAction.Commit && DataContext is MainViewModel vm)
+        if (e.EditAction == DataGridEditAction.Commit && DataContext is WorkstationViewModel vm)
         {
             Dispatcher.BeginInvoke(new Action(() => vm.ApplyAutoFuelMapEdits()));
         }
@@ -342,7 +342,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnSmoothModeAClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm) return;
+        if (DataContext is not WorkstationViewModel vm) return;
         AutoFuelDataGrid.CommitEdit(DataGridEditingUnit.Cell, true);
         AutoFuelDataGrid.CommitEdit(DataGridEditingUnit.Row, true);
         bool hasSel = TryGetSelectedBounds(out int minR, out int maxR, out int minC, out int maxC);
@@ -351,7 +351,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnSmoothModeBClick(object sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm) return;
+        if (DataContext is not WorkstationViewModel vm) return;
         AutoFuelDataGrid.CommitEdit(DataGridEditingUnit.Cell, true);
         AutoFuelDataGrid.CommitEdit(DataGridEditingUnit.Row, true);
         bool hasSel = TryGetSelectedBounds(out int minR, out int maxR, out int minC, out int maxC);
@@ -417,7 +417,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         }
 
         Clipboard.SetText(sb.ToString());
-        if (DataContext is MainViewModel vm)
+        if (DataContext is WorkstationViewModel vm)
             vm.StatusMessage = $"已連同 X/Y 座標軸複製 {maxR - minR + 1}×{maxC - minC + 1} 區塊至剪貼簿";
     }
 
@@ -469,7 +469,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             }
         }
 
-        if (count > 0 && DataContext is MainViewModel vm)
+        if (count > 0 && DataContext is WorkstationViewModel vm)
         {
             vm.ApplyAutoFuelMapEdits();
             vm.StatusMessage = $"已貼上 {count} 格並同步寫入目標";

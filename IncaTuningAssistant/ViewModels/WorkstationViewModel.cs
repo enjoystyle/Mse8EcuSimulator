@@ -1,0 +1,1110 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Mse8EcuSimulator.Models;
+using Mse8EcuSimulator.Parsers;
+using Mse8EcuSimulator.Services;
+using Mse8EcuSimulator.Targets;
+
+namespace Mse8EcuSimulator.ViewModels;
+
+/// <summary>
+/// 純淨 ETAS INCA 實車標定工作站 ViewModel：
+/// 啟動即直接進入 INCA 實車標定工作站，完全不含任何虛擬模擬引擎或 SimulatorTarget。
+/// </summary>
+public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBase
+{
+    private readonly IncaComTarget _incaTarget;
+    private readonly DispatcherTimer _incaPollTimer;
+    private readonly Stopwatch _incaStopwatch = new();
+    private readonly EcuState _incaLiveState = new();
+    private int _isPollingInca;
+    private bool _isEnumeratingInca;
+    private int _incaPollFailCount;
+    private DateTime _lastIncaStatusCheckUtc = DateTime.MinValue;
+
+    [ObservableProperty] private bool _isIncaConnected;
+    [ObservableProperty] private bool _isConnectingInca;
+    [ObservableProperty] private int _connectProgressValue;
+    [ObservableProperty] private string _connectProgressText = string.Empty;
+
+    [ObservableProperty] private string _incaMeasureStatusText = "INCA 量測狀態：未啟動";
+    [ObservableProperty] private bool _isIncaRecordingActive;
+    [ObservableProperty] private string _incaRunStateBadge = "INCA: 未連線";
+    [ObservableProperty] private string _incaRunStateBg = "#FEE2E2";
+    [ObservableProperty] private string _incaRunStateFg = "#991B1B";
+
+    public bool IsIncaOnlineMode => true;
+
+    private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description);
+    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "");
+    private sealed class IncaMetadataCacheDto
+    {
+        public string ExperimentName { get; set; } = string.Empty;
+        public string DatasetInfo { get; set; } = string.Empty;
+        public List<IncaMeasureCacheItem> Measures { get; set; } = new();
+        public List<IncaCalCacheItem> Calibrations { get; set; } = new();
+    }
+
+    public WorkstationViewModel()
+        : this(new CalibrationData())
+    {
+    }
+
+    private WorkstationViewModel(CalibrationData calibration)
+        : base(calibration, new IncaComTarget(calibration))
+    {
+        _incaTarget = (IncaComTarget)_target;
+        _incaTarget.ExperimentDetached += msg =>
+        {
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                _incaPollTimer?.Stop();
+                IsIncaConnected = false;
+                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+                StatusMessage = $"⚠️ {msg}";
+                IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
+                IncaRunStateBg = "#FEE2E2";
+                IncaRunStateFg = "#991B1B";
+            });
+        };
+
+        _incaPollTimer = new DispatcherTimer(DispatcherPriority.Normal)
+        {
+            Interval = TimeSpan.FromMilliseconds(100)
+        };
+        _incaPollTimer.Tick += OnIncaPollTick;
+
+        InitBaseAppTitle("INCA Tuning Assistant");
+        ActiveModeBadge = "INCA 工作站 (離線編輯)";
+        LoadedFileName = "離線模式 (請載入 DCM/A2L 或點擊「連線 INCA」)";
+
+        InitKpiSlots();
+        LoadSavedCustomChannels();
+        RebuildKpiChannelOptions();
+
+        // 啟動直接進入乾淨 INCA 工作站（不塞入虛擬模擬器假參數）
+        _allParameters.Clear();
+        FilteredParameters.Clear();
+        SelectedParameterItem = null;
+        SelectedParameterName = null;
+        SelectedTableView = null;
+        SelectedParameterChineseName = "（尚未載入 .DCM / .A2L）";
+        SelectedParameterInfo = "請載入 .DCM / .A2L 或點擊「🔌 連線 INCA」";
+
+        foreach (var slot in KpiSlots)
+            slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+
+        ApplyWatchFilter();
+        RefreshKpiSlots();
+        DiffService.CaptureBaseline(_calibration);
+        AutoTuneTableView = AutoTune.BuildSuggestionTable().DefaultView;
+        StatusMessage = "已啟動 INCA 實車標定工作站（可先載入 DCM/A2L 編輯配置，或按「🔌 連線 INCA」）";
+    }
+
+    // =========================================================================
+    // 覆寫基底擴充掛鉤
+    // =========================================================================
+    protected override bool IsOnlineTargetActive => true;
+    protected override bool IsOnlineTargetConnected => _incaTarget.IsConnected;
+
+    protected override bool TryGetTargetParameterLimits(string name, out CalibrationLimitsInfo limits)
+        => _incaTarget.TryGetParameterLimits(name, out limits);
+
+    protected override bool TrySyncParameterFromTarget(CalibrationParameter param, out string syncNote)
+        => _incaTarget.TrySyncParameterFromInca(param, out syncNote);
+
+    protected override void OnAutoFuelMapsSyncRequested() => SyncAutoFuelMapsFromInca();
+
+    protected override void OnChannelMarkedMissing(string channelName) => _incaTarget.MarkChannelAsMissing(channelName);
+
+    protected override bool OnValidateNewWatchChannel(string inputName, out string resolvedName, out string devName, out string unit)
+    {
+        resolvedName = inputName;
+        devName = "INCA";
+        unit = "-";
+
+        if (_incaTarget.IsConnected)
+        {
+            if (!_incaTarget.TryValidateMeasureChannel(inputName, out resolvedName, out devName, out unit))
+            {
+                var ans = MessageBox.Show(
+                    $"在 INCA 目前量測清單中未直接驗證到「{inputName}」（若為 CalcDev 計算變數或子群組變數，可能需要啟動量測後才會啟用）。\n\n是否仍要強制加入監控清單？",
+                    "新增 INCA 變數",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+
+                if (ans != MessageBoxResult.Yes) return false;
+                devName = "INCA (待驗證)";
+            }
+            _incaTarget.UnquarantineChannel(resolvedName);
+        }
+        return true;
+    }
+
+    public void SyncAutoFuelMapsFromInca()
+    {
+        if (!_incaTarget.IsConnected) return;
+
+        var targetParam = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+        if (targetParam != null && _incaTarget.TrySyncParameterFromInca(targetParam, out _))
+        {
+            if (!DiffService.HasPopulatedBaseline(targetParam))
+                DiffService.UpdateParameterBaseline(targetParam);
+        }
+
+        var lambdaParam = _target.GetParameterMetadata(AutoFuelLambdaMapName.Trim());
+        if (lambdaParam != null && (lambdaParam.Values2D.Length == 0 || lambdaParam.AxisX.Length == 0 || lambdaParam.AxisY.Length == 0))
+        {
+            if (_incaTarget.TrySyncParameterFromInca(lambdaParam, out _) && !DiffService.HasPopulatedBaseline(lambdaParam))
+                DiffService.UpdateParameterBaseline(lambdaParam);
+        }
+
+        AutoFuelMapView = null;
+        RebuildAutoFuelMapView();
+        OnPropertyChanged(nameof(AutoFuelMapView));
+    }
+
+    // =========================================================================
+    // INCA 連線、版本隔離字典快取與自動英翻中
+    // =========================================================================
+    private static string GetIncaCacheFilePath(string expName, string dsInfo)
+    {
+        string raw = $"{expName}_{dsInfo}";
+        foreach (char c in Path.GetInvalidFileNameChars())
+            raw = raw.Replace(c, '_');
+        raw = raw.Replace(' ', '_').Replace('/', '_').Replace('\\', '_').Replace('|', '_');
+        raw = System.Text.RegularExpressions.Regex.Replace(raw, "_+", "_").Trim('_');
+        if (string.IsNullOrWhiteSpace(raw)) raw = "DefaultExperiment";
+        string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
+        return Path.Combine(dir, $"DictCache_{raw}.json");
+    }
+
+    [RelayCommand]
+    private Task ConnectIncaExperimentAsync() => ConnectIncaExperimentInternalAsync(forceRefresh: false);
+
+    [RelayCommand]
+    private Task RefreshIncaMetadataCacheAsync() => ConnectIncaExperimentInternalAsync(forceRefresh: true);
+
+    private async Task ConnectIncaExperimentInternalAsync(bool forceRefresh)
+    {
+        if (IsConnectingInca) return;
+
+        IsConnectingInca = true;
+        _isEnumeratingInca = true;
+        _incaTarget.IsMonitoring = false;
+
+        try
+        {
+            ConnectProgressValue = 15;
+            ConnectProgressText = "正在連線至開啟中的 INCA Experiment...";
+            await Task.Yield();
+
+            try
+            {
+                string connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                StatusMessage = connMsg;
+                IsIncaConnected = true;
+            }
+            catch (Exception ex)
+            {
+                IsIncaConnected = false;
+                StatusMessage = $"連線失敗：{ex.Message}";
+                if (App.AutoDiagSeconds <= 0)
+                    MessageBox.Show($"INCA 連線失敗：\n{ex.Message}", "INCA 連線失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            ConnectProgressValue = 45;
+            ConnectProgressText = forceRefresh
+                ? "正在從 INCA 極速枚舉最新清單 (並更新本機快取)..."
+                : "正在檢查本機專案快取或從 INCA 極速讀取清單...";
+
+            var savedSlotNames = KpiSlots.Select(s => s.SelectedChannelName).ToList();
+
+            // 切換/連線新 Experiment 時先清空前專案動態字典（僅保留 a2l_zh_dict.json 手動覆寫）
+            EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+
+            var (expName, dsInfo) = _incaTarget.GetCurrentDatasetInfo();
+            string cachePath = GetIncaCacheFilePath(expName, dsInfo);
+
+            IncaMetadataCacheDto? cachedDto = null;
+            if (!forceRefresh && File.Exists(cachePath))
+            {
+                cachedDto = await Task.Run(() =>
+                {
+                    try { return JsonSerializer.Deserialize<IncaMetadataCacheDto>(File.ReadAllText(cachePath)); }
+                    catch { return null; }
+                });
+            }
+
+            List<(string Name, string DeviceName, string FullIncaName, string Comment)>? rawMeas = null;
+            List<(CalibrationParameter Param, string Comment)>? rawCal = null;
+            bool usedCache = cachedDto != null &&
+                             cachedDto.Measures.Count > 0 &&
+                             (string.IsNullOrWhiteSpace(dsInfo) ||
+                              string.Equals(cachedDto.DatasetInfo, dsInfo, StringComparison.OrdinalIgnoreCase));
+
+            if (usedCache && cachedDto != null)
+            {
+                if (!string.IsNullOrWhiteSpace(cachedDto.DatasetInfo))
+                    dsInfo = cachedDto.DatasetInfo;
+                var mappings = cachedDto.Measures.Select(m => (m.Name, m.FullIncaName)).ToList();
+                await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.RestoreCleanNameMappings(mappings);
+                    return true;
+                });
+            }
+            else
+            {
+                ConnectProgressValue = 25;
+                ConnectProgressText = "正在向 INCA 取得量測清單與英文說明...";
+                StatusMessage = "⏳ 首次遇到此 ECU 版本，正在從 INCA 讀取清單與 Description 並自動翻譯...";
+
+                var uiDispatcher = Application.Current?.Dispatcher;
+                var enumRes = await _incaTarget.RunOnStaAsync(() =>
+                {
+                    var meas = _incaTarget.FetchAllMeasureMetadataFromIncaFast((cur, total) =>
+                    {
+                        int pct = total > 0 ? 25 + (int)(35.0 * cur / total) : 45;
+                        uiDispatcher?.BeginInvoke(() =>
+                        {
+                            ConnectProgressValue = pct;
+                            ConnectProgressText = $"正在掃描量測訊號與說明 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描量測訊號與說明：{cur:N0} / {total:N0} ({pct}%)";
+                        });
+                    });
+
+                    var cal = _incaTarget.FetchAllCalibrationMetadataFromIncaFast(out string fastDs, (cur, total) =>
+                    {
+                        int pct = total > 0 ? 60 + (int)(25.0 * cur / total) : 75;
+                        uiDispatcher?.BeginInvoke(() =>
+                        {
+                            ConnectProgressValue = pct;
+                            ConnectProgressText = $"正在掃描標定參數與說明 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描標定參數與說明：{cur:N0} / {total:N0} ({pct}%)";
+                        });
+                    });
+
+                    return (meas, cal, fastDs);
+                });
+
+                rawMeas = enumRes.meas;
+                rawCal = enumRes.cal;
+                if (!string.IsNullOrWhiteSpace(enumRes.fastDs))
+                    dsInfo = enumRes.fastDs;
+                cachePath = GetIncaCacheFilePath(expName, dsInfo);
+            }
+
+            var bgLoad = await Task.Run(() =>
+            {
+                if (usedCache && cachedDto != null)
+                {
+                    var dynEntries = new List<KeyValuePair<string, string>>(cachedDto.Measures.Count + cachedDto.Calibrations.Count);
+                    foreach (var m in cachedDto.Measures)
+                    {
+                        if (!string.IsNullOrWhiteSpace(m.Description))
+                            dynEntries.Add(new KeyValuePair<string, string>(m.Name, m.Description));
+                    }
+                    foreach (var c in cachedDto.Calibrations)
+                    {
+                        if (!string.IsNullOrWhiteSpace(c.Description))
+                            dynEntries.Add(new KeyValuePair<string, string>(c.Name, c.Description));
+                    }
+                    EcuVariableChineseDictionary.LoadProjectDynamicDescriptions(dynEntries);
+
+                    var finalMeas = cachedDto.Measures
+                        .Select(m => new A2lMeasureEntry(m.Name, EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description), ""))
+                        .ToList();
+
+                    var kpiList = new List<DaqChannelItem>(cachedDto.Measures.Count + 1)
+                    {
+                        new DaqChannelItem(KpiSlotViewModel.NoneChannelId, "不使用", "", "#94A3B8", _ => 0, false)
+                        { DeviceName = "停用" }
+                    };
+                    foreach (var m in cachedDto.Measures)
+                    {
+                        string desc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description);
+                        kpiList.Add(new DaqChannelItem(m.Name, desc, "", "#2563EB", _ => 0, false)
+                        {
+                            DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
+                        });
+                    }
+
+                    var calParams = cachedDto.Calibrations
+                        .Select(c => new CalibrationParameter
+                        {
+                            Name = c.Name,
+                            Kind = c.Kind,
+                            LongName = EcuVariableChineseDictionary.ResolveChineseDescription(c.Name, c.Description)
+                        })
+                        .ToList();
+
+                    return (finalMeas, kpiList, calParams, dsInfo, usedCache: true);
+                }
+
+                var measSrc = rawMeas ?? new List<(string Name, string DeviceName, string FullIncaName, string Comment)>();
+                var calSrc = rawCal ?? new List<(CalibrationParameter Param, string Comment)>();
+
+                var calParamsLive = new List<CalibrationParameter>(calSrc.Count);
+                var cacheCalList = new List<IncaCalCacheItem>(calSrc.Count);
+                foreach (var (param, comment) in calSrc)
+                {
+                    string bilingual = EcuDescriptionTranslator.TranslateToBilingual(comment);
+                    string resolved = !string.IsNullOrWhiteSpace(bilingual)
+                        ? bilingual
+                        : EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, "");
+                    EcuVariableChineseDictionary.SetProjectDynamicDescription(param.Name, resolved);
+                    param.LongName = EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, resolved);
+                    calParamsLive.Add(param);
+                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved));
+                }
+
+                var calNameSet = new HashSet<string>(
+                    calParamsLive.Select(p => p.Name),
+                    StringComparer.OrdinalIgnoreCase);
+
+                var sortedMeas = measSrc
+                    .Where(m => m.Name.StartsWith("B_", StringComparison.OrdinalIgnoreCase) || !calNameSet.Contains(m.Name))
+                    .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var finalMeasLive = new List<A2lMeasureEntry>(sortedMeas.Count);
+                var kpiListLive = new List<DaqChannelItem>(sortedMeas.Count + 1)
+                {
+                    new DaqChannelItem(KpiSlotViewModel.NoneChannelId, "不使用", "", "#94A3B8", _ => 0, false)
+                    { DeviceName = "停用" }
+                };
+                var cacheMeasList = new List<IncaMeasureCacheItem>(sortedMeas.Count);
+
+                foreach (var m in sortedMeas)
+                {
+                    string bilingual = EcuDescriptionTranslator.TranslateToBilingual(m.Comment);
+                    string resolved = !string.IsNullOrWhiteSpace(bilingual)
+                        ? bilingual
+                        : EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, "");
+                    EcuVariableChineseDictionary.SetProjectDynamicDescription(m.Name, resolved);
+                    string finalDesc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, resolved);
+
+                    finalMeasLive.Add(new A2lMeasureEntry(m.Name, finalDesc, ""));
+                    kpiListLive.Add(new DaqChannelItem(m.Name, finalDesc, "", "#2563EB", _ => 0, false)
+                    {
+                        DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
+                    });
+                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved));
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
+                    var dto = new IncaMetadataCacheDto
+                    {
+                        ExperimentName = expName,
+                        DatasetInfo = dsInfo,
+                        Measures = cacheMeasList,
+                        Calibrations = cacheCalList
+                    };
+                    File.WriteAllText(cachePath, JsonSerializer.Serialize(dto));
+                }
+                catch { }
+
+                return (finalMeas: finalMeasLive, kpiList: kpiListLive, calParams: calParamsLive, dsInfo, usedCache: false);
+            });
+
+            ConnectProgressValue = 90;
+            ConnectProgressText = "正在綁定畫面配置與下拉選單...";
+
+            _allA2lMeasurements = bgLoad.finalMeas;
+            LoadedA2lFileName = $"INCA Live ({bgLoad.finalMeas.Count:N0} 訊號)";
+            FilterA2lMeasurements(NewIncaChannelName);
+
+            var kpiMap = new Dictionary<string, DaqChannelItem>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in bgLoad.kpiList)
+                kpiMap[item.Name] = item;
+            foreach (var ch in DaqChannels)
+            {
+                if (!kpiMap.ContainsKey(ch.Name))
+                    kpiMap[ch.Name] = ch;
+            }
+            foreach (var sName in savedSlotNames)
+            {
+                if (!string.IsNullOrWhiteSpace(sName) &&
+                    sName != KpiSlotViewModel.NoneChannelId &&
+                    !kpiMap.ContainsKey(sName))
+                {
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(sName, "");
+                    kpiMap[sName] = new DaqChannelItem(sName, zh, "-", "#2563EB", _ => 0, false) { DeviceName = "INCA" };
+                }
+            }
+
+            KpiChannelOptions = new ObservableCollection<DaqChannelItem>(kpiMap.Values);
+
+            foreach (var slot in KpiSlots) slot.SuspendFilterRefresh = true;
+            try
+            {
+                for (int i = 0; i < KpiSlots.Count && i < savedSlotNames.Count; i++)
+                    KpiSlots[i].SelectedChannelName = savedSlotNames[i];
+            }
+            finally
+            {
+                foreach (var slot in KpiSlots)
+                {
+                    slot.SuspendFilterRefresh = false;
+                    slot.RefreshFilter();
+                }
+            }
+
+            var validSet = new HashSet<string>(bgLoad.finalMeas.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var ch in DaqChannels)
+            {
+                if (validSet.Contains(ch.Name))
+                {
+                    ch.IsAvailableInA2l = true;
+                    ch.LinkStatus = "待命";
+                    ch.Description = EcuVariableChineseDictionary.ResolveChineseDescription(ch.Name, "");
+                }
+            }
+            ApplyWatchFilter();
+            RefreshKpiSlots();
+
+            string dsInfoFinal = bgLoad.dsInfo;
+            var calParamsFinal = bgLoad.calParams;
+
+            if (calParamsFinal.Count > 0)
+            {
+                var existingAxes = _calibration.Document.Parameters.Values
+                    .Where(p => p.AxisX.Length > 0 || p.AxisY.Length > 0)
+                    .ToDictionary(
+                        p => p.Name,
+                        p => (p.AxisX, p.AxisY, p.UnitX, p.UnitY, p.UnitW, p.Function),
+                        StringComparer.OrdinalIgnoreCase);
+
+                _calibration.Document.Parameters.Clear();
+                DiffService.Clear();
+                foreach (var p in calParamsFinal)
+                {
+                    if (existingAxes.TryGetValue(p.Name, out var cached))
+                    {
+                        if (cached.AxisX.Length > 0) p.AxisX = cached.AxisX;
+                        if (cached.AxisY.Length > 0) p.AxisY = cached.AxisY;
+                        if (string.IsNullOrEmpty(p.UnitX)) p.UnitX = cached.UnitX;
+                        if (string.IsNullOrEmpty(p.UnitY)) p.UnitY = cached.UnitY;
+                        if (string.IsNullOrEmpty(p.UnitW)) p.UnitW = cached.UnitW;
+                        if (string.IsNullOrEmpty(p.Function)) p.Function = cached.Function;
+                    }
+                    _calibration.Document.Parameters[p.Name] = p;
+                }
+
+                LoadedFileName = string.IsNullOrWhiteSpace(dsInfoFinal)
+                    ? $"INCA Live ({calParamsFinal.Count} 參數)"
+                    : $"INCA Live [{dsInfoFinal}] ({calParamsFinal.Count} 參數)";
+
+                RefreshParameterIndex();
+                if (FilteredParameters.Count > 0)
+                    SelectedParameterItem = FilteredParameters[0];
+            }
+
+            ActiveModeBadge = string.IsNullOrEmpty(dsInfoFinal)
+                ? $"INCA Online ({_incaTarget.ExperimentName})"
+                : $"INCA Online ({dsInfoFinal})";
+
+            _incaStopwatch.Restart();
+            RaiseChartCleared();
+            DaqRecorder.Clear();
+            AutoTune.Reset();
+            _incaPollTimer.Start();
+
+            if (!string.IsNullOrEmpty(SelectedParameterName))
+                LoadSelectedParameterToEditor(SelectedParameterName);
+
+            RebuildAutoFuelMapView();
+
+            ConnectProgressValue = 100;
+            RefreshIncaHardwareAndRunState();
+            string cacheTag = bgLoad.usedCache ? "⚡ 本機專案快取秒連" : "✅ INCA 極速枚舉並已建立快取";
+            StatusMessage = $"{cacheTag}：{_incaTarget.ExperimentName}（量測 {bgLoad.finalMeas.Count:N0} 個 / 標定 {calParamsFinal.Count:N0} 個），請按「▶ 啟動」開始讀取";
+        }
+        catch (Exception ex)
+        {
+            IsIncaConnected = false;
+            StatusMessage = $"連線失敗：{ex.Message}";
+            if (App.AutoDiagSeconds <= 0)
+                MessageBox.Show($"INCA 連線失敗：\n{ex.Message}", "INCA 連線失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _isEnumeratingInca = false;
+            IsConnectingInca = false;
+        }
+    }
+
+    [RelayCommand]
+    private void DisconnectInca()
+    {
+        _incaPollTimer.Stop();
+        _incaTarget.Disconnect();
+        IsIncaConnected = false;
+        IsIncaRecordingActive = false;
+        IncaMeasureStatusText = "INCA 量測狀態：未啟動";
+        ActiveModeBadge = "INCA 工作站 (離線編輯)";
+        RefreshIncaHardwareAndRunState();
+        StatusMessage = "已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）";
+    }
+
+    private void RefreshIncaHardwareAndRunState()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            IncaRunStateBadge = "INCA: 未連線";
+            IncaRunStateBg = "#FEE2E2";
+            IncaRunStateFg = "#991B1B";
+            return;
+        }
+
+        UpdateRunStateBadgeFromStatus(_incaTarget.GetIncaLiveStatus());
+    }
+
+    private void UpdateRunStateBadgeFromStatus((bool IsEcuConnected, bool IsMeasuring, bool IsRecording, string StatusSummary) status)
+    {
+        var (ecuOk, isStart, isRec, summary) = status;
+        IncaMeasureStatusText = summary;
+        string ecuText = ecuOk ? "ECU已連" : "ECU未連";
+
+        if (isRec)
+        {
+            IncaRunStateBadge = $"● {ecuText} | 🔴 F12 錄製中";
+            IncaRunStateBg = "#FCE7F3";
+            IncaRunStateFg = "#9D174D";
+        }
+        else if (isStart)
+        {
+            IncaRunStateBadge = $"● {ecuText} | ▶ F11 START 運行中";
+            IncaRunStateBg = "#DCFCE7";
+            IncaRunStateFg = "#166534";
+        }
+        else
+        {
+            IncaRunStateBadge = $"● {ecuText} | ⏸ F11 未啟動 (無即時值)";
+            IncaRunStateBg = "#FEF3C7";
+            IncaRunStateFg = "#92400E";
+        }
+    }
+
+    [RelayCommand]
+    private async Task InitializeIncaHardwareAsync()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            return;
+        }
+
+        _isEnumeratingInca = true;
+        try
+        {
+            StatusMessage = "正在通知 INCA 初始化硬體並連線至 ECU...";
+            await Task.Yield();
+
+            bool ok = _incaTarget.TryInitializeIncaHardware(out string msg);
+            RefreshIncaHardwareAndRunState();
+            StatusMessage = msg;
+
+            if (!ok)
+            {
+                MessageBox.Show(msg, "INCA 連線 ECU", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (_incaTarget.CheckMemoryPageStatus(out bool dataConform, out bool isWorkPage, out string pageDetail) && !dataConform)
+            {
+                var choice = MessageBox.Show(
+                    $"偵測到 ECU 與本機 Dataset 校驗碼不一致 ({pageDetail})：\n\n" +
+                    "• 按「是 (Yes)」：將本機 Working Page 下載至 ECU (Download)\n" +
+                    "• 按「否 (No)」：從 ECU 上傳實車數值至本機 (Upload)\n" +
+                    "• 按「取消 (Cancel)」：暫不處理，維持現狀",
+                    "INCA Memory Page 不一致",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Question);
+
+                if (choice == MessageBoxResult.Yes || choice == MessageBoxResult.No)
+                {
+                    if (_incaTarget.TrySyncMemoryPage(downloadToEcu: choice == MessageBoxResult.Yes, out string syncMsg))
+                    {
+                        StatusMessage = syncMsg;
+                        if (!string.IsNullOrEmpty(SelectedParameterName))
+                            LoadSelectedParameterToEditor(SelectedParameterName);
+                    }
+                    else
+                    {
+                        MessageBox.Show(syncMsg, "Memory Page 同步失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    }
+                }
+            }
+            else if (!isWorkPage)
+            {
+                StatusMessage = $"⚠️ {pageDetail}（建議在 INCA 切至 Working Page 才能即時修改參數）";
+            }
+        }
+        finally
+        {
+            _isEnumeratingInca = false;
+        }
+    }
+
+    [RelayCommand]
+    private void StartMonitorOnly()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            return;
+        }
+
+        _incaPollFailCount = 0;
+        _incaTarget.ResumeMonitoringCaches();
+        _ = _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
+        _incaTarget.IsMonitoring = true;
+        IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中 (唯讀監控)";
+        StatusMessage = "▶ 已啟動資料傳輸監控（唯讀模式，不影響 INCA 原有量測與錄製）";
+    }
+
+    [RelayCommand]
+    private async Task StartIncaHardwareMeasureAsync()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            MessageBox.Show("請先點擊「🔌 連線 INCA」連線。", "INCA 量測", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        _incaPollFailCount = 0;
+        _incaTarget.ResumeMonitoringCaches();
+        var res = await _incaTarget.RunOnStaAsync(() =>
+        {
+            bool ok = _incaTarget.TryTriggerIncaHardwareMeasure(out string msg);
+            return (ok, msg);
+        });
+        if (res.ok)
+        {
+            IncaMeasureStatusText = "INCA 監控狀態：● 硬體量測與監控中";
+            StatusMessage = $"⏺ {res.msg}";
+        }
+        else
+        {
+            MessageBox.Show(res.msg, "啟動 INCA 量測", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
+    private void StopMonitorSafely()
+    {
+        _incaTarget.IsMonitoring = false;
+        IsKrkteSampling = false;
+        KrkteAdvisor.IsSampling = false;
+
+        if (IsAutoFuelCalRunning || AutoCalibrator.Config.IsRunning)
+        {
+            IsAutoFuelCalRunning = false;
+            AutoCalibrator.Config.IsRunning = false;
+        }
+
+        IncaMeasureStatusText = "INCA 監控狀態：■ 本地監控已暫停 (INCA 原狀維持)";
+        StatusMessage = "⏹ 已結束本程式資料傳輸監控（INCA 端量測與錄製維持原狀，未被停止）";
+    }
+
+    [RelayCommand]
+    private Task StartIncaMeasurement() => StartIncaHardwareMeasureAsync();
+
+    [RelayCommand]
+    private void StopIncaMeasurement() => StopMonitorSafely();
+
+    [RelayCommand]
+    private void StartIncaRecord()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先連線至 INCA 實車標定工作站。";
+            return;
+        }
+
+        if (_incaTarget.TryStartIncaRecording(out string msg))
+        {
+            IsIncaRecordingActive = true;
+            IncaMeasureStatusText = "INCA 監控狀態：🔴 錄製中 (F12)";
+            StatusMessage = msg;
+        }
+        else
+        {
+            MessageBox.Show(msg, "INCA 錄製", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
+    private void StopAndSaveIncaRecord()
+    {
+        if (!_incaTarget.IsConnected) return;
+
+        string folder = string.IsNullOrWhiteSpace(AutoFuelLogFolder)
+            ? Path.Combine(AppContext.BaseDirectory, "AutoCalLogs")
+            : AutoFuelLogFolder;
+
+        string fileName = $"INCA_{DateTime.Now:yyyyMMdd_HHmmss}";
+        bool useMdf4 = AutoFuelLogFormatIndex == 0;
+
+        if (_incaTarget.TryStopAndSaveIncaRecording(folder, fileName, useMdf4, out _, out string msg))
+        {
+            IsIncaRecordingActive = false;
+            IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中";
+            StatusMessage = msg;
+        }
+        else
+        {
+            IsIncaRecordingActive = false;
+            MessageBox.Show(msg, "INCA 存檔", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
+    private void StopAllIncaHardware()
+    {
+        _incaTarget.StopIncaHardwareVisualization();
+        IsIncaRecordingActive = false;
+        IncaMeasureStatusText = "INCA 量測狀態：■ 已停止";
+        StatusMessage = "⏹ 已停止本程式監控與 INCA 硬體播放/量測狀態";
+    }
+
+    // =========================================================================
+    // 高速非同步 STA COM 輪詢迴圈
+    // =========================================================================
+    private async void OnIncaPollTick(object? sender, EventArgs e)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref _isPollingInca, 1, 0) != 0)
+            return;
+
+        bool shouldMonitor = false;
+        int pollSignalCount = 0;
+        long comReadMs = 0;
+        Stopwatch? uiSw = null;
+        Stopwatch? totalSw = null;
+
+        try
+        {
+            if (_isEnumeratingInca || !_incaTarget.IsConnected)
+                return;
+
+            totalSw = Stopwatch.StartNew();
+            var sw = Stopwatch.StartNew();
+            shouldMonitor = _incaTarget.IsMonitoring;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 2.5;
+
+            var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (shouldMonitor)
+            {
+                foreach (var slot in KpiSlots)
+                {
+                    if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
+                        slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId)
+                    {
+                        activePollNames.Add(slot.SelectedChannelName);
+                    }
+                }
+                foreach (var ch in DaqChannels)
+                {
+                    if (ch.IsSelected)
+                        activePollNames.Add(ch.Name);
+                }
+                if (IsAutoFuelCalRunning || IsKrkteSampling)
+                {
+                    activePollNames.Add("nmot_w");
+                    activePollNames.Add("rl_w");
+                    activePollNames.Add("wdkba_w");
+                    activePollNames.Add("fr_w");
+                    activePollNames.Add("b_lr");
+                    activePollNames.Add("B_sa");
+                    activePollNames.Add("EngDa_tEng");
+                }
+                if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
+                    activePollNames.Add(ExternalAfrChannelName);
+                if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
+                    activePollNames.Add(AutoFuelAfrChannelName);
+            }
+
+            pollSignalCount = activePollNames.Count;
+            double elapsedSec = _incaStopwatch.Elapsed.TotalSeconds;
+
+            var comSw = Stopwatch.StartNew();
+            var bg = await _incaTarget.RunOnStaAsync(() =>
+            {
+                if (!_incaTarget.ValidateBoundExperiment(out _))
+                {
+                    return (Valid: false, StoppedByInca: false, StatusUpdated: false,
+                            Status: default((bool, bool, bool, string)),
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                bool statusUpdated = false;
+                (bool, bool, bool, string) liveStatus = default;
+                if (needStatusCheck)
+                {
+                    liveStatus = _incaTarget.GetIncaLiveStatus();
+                    statusUpdated = true;
+                }
+
+                if (!shouldMonitor)
+                {
+                    return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                            Status: liveStatus,
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                if (!_incaTarget.IsMeasuring)
+                {
+                    return (Valid: true, StoppedByInca: true, StatusUpdated: statusUpdated,
+                            Status: liveStatus,
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
+                _incaTarget.BeginPollRound();
+                var dict = new Dictionary<string, (double Val, long Ms)>(StringComparer.OrdinalIgnoreCase);
+                var budgetSw = Stopwatch.StartNew();
+                foreach (string varName in activePollNames)
+                {
+                    if (budgetSw.ElapsedMilliseconds > 120)
+                        break;
+                    if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
+                        dict[varName] = (v, ms);
+                }
+
+                return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                        Status: liveStatus, Snapshot: dict);
+            });
+            comSw.Stop();
+            comReadMs = comSw.ElapsedMilliseconds;
+            uiSw = Stopwatch.StartNew();
+
+            if (!bg.Valid)
+                return;
+
+            if (bg.StatusUpdated)
+            {
+                _lastIncaStatusCheckUtc = DateTime.UtcNow;
+                UpdateRunStateBadgeFromStatus(bg.Status);
+            }
+
+            if (!shouldMonitor)
+                return;
+
+            if (bg.StoppedByInca)
+            {
+                _incaTarget.IsMonitoring = false;
+                RefreshIncaHardwareAndRunState();
+                StatusMessage = "⏸ 偵測到 INCA 已停止量測 (F11 STOP)，已自動暫停本程式讀取以避免卡頓（按 ▶ 啟動 或 ⏺ 量測 可恢復）";
+                return;
+            }
+
+            var rawSnapshot = bg.Snapshot;
+            var snapshot = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in rawSnapshot)
+                snapshot[kv.Key] = kv.Value.Val;
+
+            foreach (var ch in DaqChannels)
+            {
+                if (!ch.IsSelected && !activePollNames.Contains(ch.Name))
+                    continue;
+
+                if (rawSnapshot.TryGetValue(ch.Name, out var item))
+                    ch.UpdateValueWithTiming(item.Val, item.Ms);
+                else if (ch.LinkStatus != "✔ 線上")
+                    ch.LinkStatus = "無此變數";
+            }
+
+            _incaTarget.ApplySnapshotToState(_incaLiveState, snapshot, elapsedSec);
+            _incaPollFailCount = 0;
+
+            foreach (var slot in KpiSlots)
+            {
+                if (!string.IsNullOrWhiteSpace(slot.SelectedChannelName) &&
+                    slot.SelectedChannelName != KpiSlotViewModel.NoneChannelId &&
+                    rawSnapshot.TryGetValue(slot.SelectedChannelName, out var snapItem))
+                {
+                    if (!DaqChannels.Any(d => string.Equals(d.Name, slot.SelectedChannelName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var optCh = KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, slot.SelectedChannelName, StringComparison.OrdinalIgnoreCase));
+                        optCh?.UpdateValueWithTiming(snapItem.Val, snapItem.Ms);
+                    }
+                    slot.Refresh();
+                }
+            }
+
+            sw.Stop();
+            var slowest = rawSnapshot.OrderByDescending(kv => kv.Value.Ms).FirstOrDefault();
+            string slowInfo = slowest.Key != null ? $" | 最慢: {slowest.Key} ({slowest.Value.Ms}ms)" : "";
+            string errHint = (rawSnapshot.Count == 0 && activePollNames.Count > 0 && !string.IsNullOrEmpty(_incaTarget.LastReadError))
+                ? $" | 原因: {_incaTarget.LastReadError}"
+                : "";
+            StatusMessage = $"▶ 監控中 | 有效: {rawSnapshot.Count}/{activePollNames.Count} | 總耗時: {sw.ElapsedMilliseconds} ms{slowInfo}{errHint}";
+
+            SyncAutoFuelConfigFromUi();
+            var afrCh = DaqChannels.FirstOrDefault(c =>
+                string.Equals(c.Name, AutoFuelAfrChannelName, StringComparison.OrdinalIgnoreCase));
+            double measAfr = afrCh != null ? afrCh.CurrentValue : (_incaLiveState.lambda_ist * AutoFuelStoichAfr);
+
+            bool needGridRefresh = AutoCalibrator.Step(_incaLiveState, measAfr, _target, out string? updatedMap, DaqChannels);
+            AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
+            AutoFuelLiveReadout =
+                $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {measAfr:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
+
+            if (needGridRefresh)
+            {
+                if (updatedMap != null && string.Equals(SelectedParameterName, updatedMap, StringComparison.OrdinalIgnoreCase))
+                    LoadSelectedParameterToEditor(updatedMap);
+                RebuildAutoFuelMapView();
+                RefreshDiffList();
+                DirtyVersion++;
+            }
+            else
+            {
+                if (AutoFuelMapView == null)
+                    RebuildAutoFuelMapView();
+                else
+                    AutoFuelVisualVersion++;
+            }
+
+            if (IsKrkteSampling)
+            {
+                KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+                KrkteAdvisor.TargetAfr = KrkteTargetAfr;
+                KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
+                KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
+
+                bool hasNewPoint = KrkteAdvisor.Tick(_incaLiveState, CurrentKrkteValue, measAfr, 0.2);
+                KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+                if (hasNewPoint)
+                {
+                    SuggestedKrkteDisplay = KrkteAdvisor.LatestSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
+                    AverageKrkteDisplay = KrkteAdvisor.AverageSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
+                }
+            }
+
+            var snap = SimulationSnapshot.FromState(_incaLiveState);
+            ApplySnapshotToUi(snap);
+            if (IsScopeChartEnabled)
+                RaiseChartPointReceived(snap);
+            OnStateSampled(_incaLiveState.Clone());
+
+            uiSw.Stop();
+            totalSw.Stop();
+        }
+        catch (Exception ex)
+        {
+            if (++_incaPollFailCount >= 3)
+            {
+                _incaPollTimer?.Stop();
+                IncaMeasureStatusText = "INCA 量測狀態：■ 輪詢異常已暫停";
+                StatusMessage = $"INCA 量測輪詢已自動停止：{ex.Message}";
+            }
+        }
+        finally
+        {
+            if (shouldMonitor && totalSw != null)
+            {
+                uiSw?.Stop();
+                totalSw.Stop();
+                IncaPerfTraceLogger.Enqueue(pollSignalCount, comReadMs, uiSw?.ElapsedMilliseconds ?? 0, totalSw.ElapsedMilliseconds);
+            }
+            System.Threading.Interlocked.Exchange(ref _isPollingInca, 0);
+        }
+    }
+
+    public async Task RunAutoDiagnosticAsync(int durationSeconds)
+    {
+        IncaPerfTraceLogger.ResetForDiagnosticRun();
+        try
+        {
+            await ConnectIncaExperimentInternalAsync(forceRefresh: false);
+            if (!IsIncaConnected || !_incaTarget.IsConnected)
+                return;
+
+            var validSet = new HashSet<string>(_allA2lMeasurements.Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var ch in DaqChannels)
+                ch.IsSelected = false;
+            foreach (var slot in KpiSlots)
+                slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+
+            int activeLabelCount = await _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
+
+            string[] preferredOrder =
+            {
+                "nmot_w", "wdkba_w", "tmot", "tans", "fho_w", "fr_w", "psrgwind_w", "zwout",
+                "lamsol", "rl", "rlfgdss_w", "rldkfil_w", "B_ll", "B_lr", "B_sa", "B_syn"
+            };
+
+            var activePicked = preferredOrder
+                .Where(n => validSet.Contains(n) && _incaTarget.IsLabelActiveInInca(n))
+                .Concat(DaqChannels.Select(c => c.Name).Where(n => validSet.Contains(n) && _incaTarget.IsLabelActiveInInca(n)))
+                .Concat(_allA2lMeasurements.Select(m => m.Name).Where(n => _incaTarget.IsLabelActiveInInca(n)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(15)
+                .ToList();
+
+            foreach (var name in activePicked)
+            {
+                var existing = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    existing.IsAvailableInA2l = true;
+                    existing.IsSelected = true;
+                }
+                else
+                {
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(name, "");
+                    DaqChannels.Add(new DaqChannelItem(name, zh, "", "#2563EB", _ => 0, true)
+                    {
+                        IsAvailableInA2l = true,
+                        LinkStatus = "待命"
+                    });
+                }
+            }
+
+            IsScopeChartEnabled = true;
+            StartMonitorOnly();
+            Console.WriteLine($"[AutoDiag] ActiveLabels={activeLabelCount}, Cold-start monitoring {activePicked.Count} signals for {durationSeconds}s.");
+
+            await Task.Delay(TimeSpan.FromSeconds(durationSeconds));
+            Console.WriteLine($"[AutoDiag] Finished {durationSeconds}s wait. Status='{StatusMessage}'");
+        }
+        finally
+        {
+            StopMonitorSafely();
+            _incaPollTimer.Stop();
+            try
+            {
+                await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.Disconnect();
+                    return true;
+                });
+            }
+            catch { }
+            await IncaPerfTraceLogger.FlushAndStopAsync();
+        }
+    }
+
+    public override void Dispose()
+    {
+        _incaPollTimer.Stop();
+        _incaTarget.Dispose();
+    }
+}

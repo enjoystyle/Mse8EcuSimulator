@@ -597,7 +597,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 if (!_incaTarget.IsConnected)
                 {
-                    string connMsg = _incaTarget.Connect();
+                    string connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
                     StatusMessage = connMsg;
                 }
                 IsIncaConnected = true;
@@ -606,7 +606,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 IsIncaConnected = false;
                 StatusMessage = $"連線失敗：{ex.Message}";
-                MessageBox.Show($"INCA 連線失敗：\n{ex.Message}", "INCA 連線失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+                if (App.AutoDiagSeconds <= 0)
+                    MessageBox.Show($"INCA 連線失敗：\n{ex.Message}", "INCA 連線失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -651,30 +652,39 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 ConnectProgressValue = 25;
                 ConnectProgressText = "正在向 INCA 取得量測清單指標...";
                 StatusMessage = "⏳ 正在重新整理 INCA 清單（量測變數掃描中）...";
-                FlushUiProgress();
 
-                // 1. 掃描量測變數：進度條由 25% -> 60% 即時推進
-                rawMeas = _incaTarget.FetchAllMeasureMetadataFromIncaFast((cur, total) =>
+                var uiDispatcher = Application.Current?.Dispatcher;
+                var enumRes = await _incaTarget.RunOnStaAsync(() =>
                 {
-                    int pct = total > 0 ? 25 + (int)(35.0 * cur / total) : 45;
-                    ConnectProgressValue = pct;
-                    ConnectProgressText = $"正在掃描量測訊號 ({cur:N0} / {total:N0})...";
-                    StatusMessage = $"⏳ 正在掃描量測訊號：{cur:N0} / {total:N0} ({pct}%)";
-                    FlushUiProgress();
+                    var meas = _incaTarget.FetchAllMeasureMetadataFromIncaFast((cur, total) =>
+                    {
+                        int pct = total > 0 ? 25 + (int)(35.0 * cur / total) : 45;
+                        uiDispatcher?.BeginInvoke(() =>
+                        {
+                            ConnectProgressValue = pct;
+                            ConnectProgressText = $"正在掃描量測訊號 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描量測訊號：{cur:N0} / {total:N0} ({pct}%)";
+                        });
+                    });
+
+                    var cal = _incaTarget.FetchAllCalibrationMetadataFromIncaFast(out string fastDs, (cur, total) =>
+                    {
+                        int pct = total > 0 ? 60 + (int)(25.0 * cur / total) : 75;
+                        uiDispatcher?.BeginInvoke(() =>
+                        {
+                            ConnectProgressValue = pct;
+                            ConnectProgressText = $"正在掃描標定參數 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描標定參數：{cur:N0} / {total:N0} ({pct}%)";
+                        });
+                    });
+
+                    return (meas, cal, fastDs);
                 });
 
-                // 2. 掃描標定參數：進度條由 60% -> 85% 即時推進
-                rawCal = _incaTarget.FetchAllCalibrationMetadataFromIncaFast(out string fastDs, (cur, total) =>
-                {
-                    int pct = total > 0 ? 60 + (int)(25.0 * cur / total) : 75;
-                    ConnectProgressValue = pct;
-                    ConnectProgressText = $"正在掃描標定參數 ({cur:N0} / {total:N0})...";
-                    StatusMessage = $"⏳ 正在掃描標定參數：{cur:N0} / {total:N0} ({pct}%)";
-                    FlushUiProgress();
-                });
-
-                if (!string.IsNullOrWhiteSpace(fastDs))
-                    dsInfo = fastDs;
+                rawMeas = enumRes.meas;
+                rawCal = enumRes.cal;
+                if (!string.IsNullOrWhiteSpace(enumRes.fastDs))
+                    dsInfo = enumRes.fastDs;
             }
 
             var bgLoad = await Task.Run(() =>
@@ -1075,7 +1085,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _incaPollFailCount = 0;
-        _incaTarget.ResetElementCaches();
+        _incaTarget.ResumeMonitoringCaches();
+        _ = _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
         _incaTarget.IsMonitoring = true;
         IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中 (唯讀監控)";
         StatusMessage = "▶ 已啟動資料傳輸監控（唯讀模式，不影響 INCA 原有量測與錄製）";
@@ -1083,7 +1094,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>2. 量測：若 INCA 尚未按 F11 啟動量測，由此鈕觸發 INCA 開始量測並同步開啟監控。</summary>
     [RelayCommand]
-    private void StartIncaHardwareMeasure()
+    private async Task StartIncaHardwareMeasureAsync()
     {
         if (!IsIncaOnlineMode || !_incaTarget.IsConnected)
         {
@@ -1092,15 +1103,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _incaPollFailCount = 0;
-        _incaTarget.ResetElementCaches();
-        if (_incaTarget.TryTriggerIncaHardwareMeasure(out string msg))
+        _incaTarget.ResumeMonitoringCaches();
+        var res = await _incaTarget.RunOnStaAsync(() =>
+        {
+            bool ok = _incaTarget.TryTriggerIncaHardwareMeasure(out string msg);
+            return (ok, msg);
+        });
+        if (res.ok)
         {
             IncaMeasureStatusText = "INCA 監控狀態：● 硬體量測與監控中";
-            StatusMessage = $"⏺ {msg}";
+            StatusMessage = $"⏺ {res.msg}";
         }
         else
         {
-            MessageBox.Show(msg, "啟動 INCA 量測", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(res.msg, "啟動 INCA 量測", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -1123,7 +1139,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void StartIncaMeasurement() => StartIncaHardwareMeasure();
+    private Task StartIncaMeasurement() => StartIncaHardwareMeasureAsync();
 
     [RelayCommand]
     private void StopIncaMeasurement() => StopMonitorSafely();
@@ -1197,14 +1213,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (System.Threading.Interlocked.CompareExchange(ref _isPollingInca, 1, 0) != 0)
             return;
 
+        bool shouldMonitor = false;
+        int pollSignalCount = 0;
+        long comReadMs = 0;
+        Stopwatch? uiSw = null;
+        Stopwatch? totalSw = null;
+
         try
         {
             if (_isEnumeratingInca || !IsIncaOnlineMode || !_incaTarget.IsConnected)
                 return;
 
+            totalSw = Stopwatch.StartNew();
             var sw = Stopwatch.StartNew();
-            bool shouldMonitor = _incaTarget.IsMonitoring;
-            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 1.0;
+            shouldMonitor = _incaTarget.IsMonitoring;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 2.5;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldMonitor)
@@ -1238,10 +1261,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     activePollNames.Add(AutoFuelAfrChannelName);
             }
 
+            pollSignalCount = activePollNames.Count;
             double elapsedSec = _incaStopwatch.Elapsed.TotalSeconds;
 
-            // 2. 在背景 MTA 執行緒執行讀取：完全不阻塞 WPF UI 主執行緒，且避開 STA 訊息泵延遲
-            var bg = await Task.Run(() =>
+            // 2. 在專用 [STAThread] 背景 COM 執行緒執行讀取：零跨執行緒封送開銷，且完全不阻塞 WPF UI 主執行緒
+            var comSw = Stopwatch.StartNew();
+            var bg = await _incaTarget.RunOnStaAsync(() =>
             {
                 if (!_incaTarget.ValidateBoundExperiment(out _))
                 {
@@ -1278,7 +1303,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 var budgetSw = Stopwatch.StartNew();
                 foreach (string varName in activePollNames)
                 {
-                    if (budgetSw.ElapsedMilliseconds > 250)
+                    if (budgetSw.ElapsedMilliseconds > 120)
                         break;
                     if (_incaTarget.TryReadMeasure(varName, out double v, out long ms))
                         dict[varName] = (v, ms);
@@ -1287,6 +1312,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
                         Status: liveStatus, Snapshot: dict);
             });
+            comSw.Stop();
+            comReadMs = comSw.ElapsedMilliseconds;
+            uiSw = Stopwatch.StartNew();
 
             if (!bg.Valid)
                 return;
@@ -1398,6 +1426,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (IsScopeChartEnabled)
                 ChartPointReceived?.Invoke(snap);
             OnStateSampled(_incaLiveState.Clone());
+
+            uiSw.Stop();
+            totalSw.Stop();
         }
         catch (Exception ex)
         {
@@ -1410,6 +1441,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            if (shouldMonitor && totalSw != null)
+            {
+                uiSw?.Stop();
+                totalSw.Stop();
+                IncaPerfTraceLogger.Enqueue(pollSignalCount, comReadMs, uiSw?.ElapsedMilliseconds ?? 0, totalSw.ElapsedMilliseconds);
+            }
             System.Threading.Interlocked.Exchange(ref _isPollingInca, 0);
         }
     }
@@ -2136,7 +2173,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             DaqChannels.Add(ch);
 
         ApplyWatchFilter();
-        RebuildKpiChannelOptions();
+        if (!KpiChannelOptions.Any(c => string.Equals(c.Name, ch.Name, StringComparison.OrdinalIgnoreCase)))
+            RebuildKpiChannelOptions();
         SaveCustomChannels();
         NewIncaChannelName = string.Empty;
         StatusMessage = $"已新增 INCA 量測變數：{resolvedName} [{devName}] ({unit})，現在可於 8×3 卡片選單選用";
@@ -2845,6 +2883,82 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return double.TryParse(cellObj.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
             ? parsed
             : fallback;
+    }
+
+    public async Task RunAutoDiagnosticAsync(int durationSeconds)
+    {
+        IncaPerfTraceLogger.ResetForDiagnosticRun();
+        try
+        {
+            await ConnectIncaExperimentInternalAsync(forceRefresh: false);
+            if (!IsIncaConnected || !_incaTarget.IsConnected)
+                return;
+
+            var validSet = new HashSet<string>(_allA2lMeasurements.Select(m => m.Name), StringComparer.OrdinalIgnoreCase);
+
+            // 1. 先清空所有訂閱，改由官方 GetAllActiveMeasureLabels() 立即挑出 15 個真實活耀訊號（冷啟動直接實測首輪耗時）
+            foreach (var ch in DaqChannels)
+                ch.IsSelected = false;
+            foreach (var slot in KpiSlots)
+                slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+
+            int activeLabelCount = await _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
+
+            string[] preferredOrder =
+            {
+                "nmot_w", "wdkba_w", "tmot", "tans", "fho_w", "fr_w", "psrgwind_w", "zwout",
+                "lamsol", "rl", "rlfgdss_w", "rldkfil_w", "B_ll", "B_lr", "B_sa", "B_syn"
+            };
+
+            var activePicked = preferredOrder
+                .Where(n => validSet.Contains(n) && _incaTarget.IsLabelActiveInInca(n))
+                .Concat(DaqChannels.Select(c => c.Name).Where(n => validSet.Contains(n) && _incaTarget.IsLabelActiveInInca(n)))
+                .Concat(_allA2lMeasurements.Select(m => m.Name).Where(n => _incaTarget.IsLabelActiveInInca(n)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(15)
+                .ToList();
+
+            foreach (var name in activePicked)
+            {
+                var existing = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    existing.IsAvailableInA2l = true;
+                    existing.IsSelected = true;
+                }
+                else
+                {
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(name, "");
+                    DaqChannels.Add(new DaqChannelItem(name, zh, "", "#2563EB", _ => 0, true)
+                    {
+                        IsAvailableInA2l = true,
+                        LinkStatus = "待命"
+                    });
+                }
+            }
+
+            IsScopeChartEnabled = true;
+            StartMonitorOnly();
+            Console.WriteLine($"[AutoDiag] ActiveLabels={activeLabelCount}, Cold-start monitoring {activePicked.Count} signals (incl. B_sa/B_syn if active) for {durationSeconds}s.");
+
+            await Task.Delay(TimeSpan.FromSeconds(durationSeconds));
+            Console.WriteLine($"[AutoDiag] Finished {durationSeconds}s wait. Status='{StatusMessage}'");
+        }
+        finally
+        {
+            StopMonitorSafely();
+            _incaPollTimer.Stop();
+            try
+            {
+                await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.Disconnect();
+                    return true;
+                });
+            }
+            catch { }
+            await IncaPerfTraceLogger.FlushAndStopAsync();
+        }
     }
 
     public void Dispose()

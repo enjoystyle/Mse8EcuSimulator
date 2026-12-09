@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
 using System.Threading;
+using System.Threading.Tasks;
 using Mse8EcuSimulator.Helpers;
 using Mse8EcuSimulator.Models;
 using Mse8EcuSimulator.Parsers;
@@ -36,16 +37,34 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 {
     private readonly CalibrationData _localMirror;
     private readonly Dictionary<string, dynamic> _calElementCache = new(StringComparer.OrdinalIgnoreCase);
+    private sealed class CachedMeasureHandle
+    {
+        public required object DataItemCom { get; init; }
+        public required string AcquisitionRate { get; init; }
+        public required string PhysType { get; init; }
+        public required bool IsEngineSyncRaster { get; init; }
+        public bool UseImplValue { get; set; }
+    }
+
     private readonly Dictionary<string, dynamic?> _measElementCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CachedMeasureHandle> _measDataItemCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _activeMeasureLabels = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime _lastActiveLabelsRefreshUtc = DateTime.MinValue;
+    private double _lastKnownRpm;
     private readonly Dictionary<string, string> _cleanNameToIncaFullName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _missingElements = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _inactiveElements = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _failCount = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _slowSkipCounter = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _slowBackoffLevel = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _consecutiveSlowCount = new(StringComparer.OrdinalIgnoreCase);
     private bool _slowProbedThisRound;
 
+    private readonly StaThreadDispatcher _sta = new();
     private dynamic? _inca;
     private dynamic? _experiment;
+
+    public Task<T> RunOnStaAsync<T>(Func<T> func) => _sta.RunAsync(func);
     private dynamic? _expEnvironment;
     private string _boundExperimentName = string.Empty;
     private int _consecutiveValidateFails;
@@ -80,6 +99,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     // =========================================================================
     public string Connect()
     {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(Connect);
+
         Disconnect();
 
         Type? incaType = Type.GetTypeFromProgID("Inca.Inca");
@@ -145,6 +167,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             IsConnected = true;
             IsMeasuring = IsMeasurementRunning();
             _missingElements.Clear();
+            RefreshActiveMeasureLabels();
             string devSummary = DeviceNames.Count > 0 ? string.Join(", ", DeviceNames) : "未偵測到裝置";
             return $"已連線 INCA Experiment: {ExperimentName} | Devices: {devSummary}";
         }
@@ -163,15 +186,92 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public bool IsChannelMissing(string name) => _missingElements.Contains(name.Trim());
 
-    public void ResetElementCaches()
+    /// <summary>
+    /// 呼叫 INCA 官方 API IncaOnlineExperiment.GetAllActiveMeasureLabels() (~27ms)，
+    /// 一次取得所有已於 INCA Measure Window / Recorder 啟用採樣的變數清單，
+    /// 徹底避免對 NotInUse 變數呼叫 GetDoublePhysValue() 觸發 2.1 秒 Error #54 阻塞。
+    /// </summary>
+    public int RefreshActiveMeasureLabels()
     {
-        foreach (var item in _measElementCache.Values)
-            SafeReleaseCom(item);
-        _measElementCache.Clear();
-        _missingElements.Clear();
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(RefreshActiveMeasureLabels);
+
+        _lastActiveLabelsRefreshUtc = DateTime.UtcNow;
+        if (!IsConnected || _experiment is not { } exp)
+            return 0;
+
+        try
+        {
+            object? labelsObj = exp.GetAllActiveMeasureLabels();
+            if (labelsObj is Array arr)
+            {
+                _activeMeasureLabels.Clear();
+                foreach (object? item in arr)
+                {
+                    string s = Convert.ToString(item) ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(s)) continue;
+                    _activeMeasureLabels.Add(s);
+                    int idx = s.IndexOf('\\');
+                    if (idx > 0)
+                        _activeMeasureLabels.Add(s[..idx].Trim());
+                }
+                return _activeMeasureLabels.Count;
+            }
+        }
+        catch { }
+        return _activeMeasureLabels.Count;
+    }
+
+    public bool IsLabelActiveInInca(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        if (_activeMeasureLabels.Count == 0) return true;
+        return _activeMeasureLabels.Contains(name.Trim());
+    }
+
+    public void ResumeMonitoringCaches()
+    {
         _failCount.Clear();
         _slowSkipCounter.Clear();
         _slowBackoffLevel.Clear();
+        _consecutiveSlowCount.Clear();
+        _slowProbedThisRound = false;
+        LastReadError = string.Empty;
+        _validateTickCounter = 0;
+    }
+
+    public void UnquarantineChannel(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string key = name.Trim();
+        _inactiveElements.Remove(key);
+        _missingElements.Remove(key);
+        _slowSkipCounter.Remove(key);
+        _slowBackoffLevel.Remove(key);
+        _consecutiveSlowCount.Remove(key);
+    }
+
+    private void ReleaseMeasureDataItemCache()
+    {
+        foreach (var h in _measDataItemCache.Values)
+            SafeReleaseCom(h.DataItemCom);
+        _measDataItemCache.Clear();
+    }
+
+    public void ResetElementCaches()
+    {
+        ReleaseMeasureDataItemCache();
+        foreach (var item in _measElementCache.Values)
+            SafeReleaseCom(item);
+        _measElementCache.Clear();
+        _activeMeasureLabels.Clear();
+        _lastActiveLabelsRefreshUtc = DateTime.MinValue;
+        _missingElements.Clear();
+        _inactiveElements.Clear();
+        _failCount.Clear();
+        _slowSkipCounter.Clear();
+        _slowBackoffLevel.Clear();
+        _consecutiveSlowCount.Clear();
         _slowProbedThisRound = false;
         LastReadError = string.Empty;
     }
@@ -181,6 +281,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     {
         if (!IsConnected || _experiment is not { } exp)
             return (false, false, false, "INCA 未連線");
+
+        // 若目前正在高速監控且已成功快取量測元件，直接沿用 ValidateBoundExperiment 的 IsMeasuring 並略過 GetRecorder/GetAllDevices 跨行程列舉
+        if (IsMonitoring && _measElementCache.Count > 0)
+        {
+            return (true, IsMeasuring, false, "XCP-1 已連線");
+        }
 
         bool ecuConnected = false;
         bool isMeasuring = false;
@@ -198,7 +304,6 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         catch { }
         finally { SafeReleaseCom(recorder); }
 
-        // 若目前正在高速監控且已成功快取量測元件，直接判定 ECU 已連線，省去每秒 GetAllDevices() 跨行程列舉開銷
         if (IsMonitoring && isMeasuring && _measElementCache.Count > 0)
         {
             ecuConnected = true;
@@ -298,6 +403,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>由本程式直接觸發 INCA 初始化並連線至 ECU (等同 INCA 的 Hardware Init)。</summary>
     public bool TryInitializeIncaHardware(out string message)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryInitializeIncaHardware(out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
         message = string.Empty;
         if (!IsConnected || _experiment is not { } exp)
         {
@@ -321,6 +437,19 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>檢查 WorkbaseDevice (如 XCP:1) 的 Host Dataset 與 ECU Checksum 是否一致，以及目前是否位於 Working Page。</summary>
     public bool CheckMemoryPageStatus(out bool dataConform, out bool isWorkPage, out string detail)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = CheckMemoryPageStatus(out bool dc, out bool wp, out string dt);
+                return (ok, dc, wp, dt);
+            });
+            dataConform = r.dc;
+            isWorkPage = r.wp;
+            detail = r.dt;
+            return r.ok;
+        }
+
         dataConform = true;
         isWorkPage = true;
         detail = string.Empty;
@@ -362,6 +491,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>自動處理 INCA Memory Pages 不一致：DownloadWorkPage (Host -> ECU) 或 UploadWorkbase (ECU -> Host)。</summary>
     public bool TrySyncMemoryPage(bool downloadToEcu, out string message)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TrySyncMemoryPage(downloadToEcu, out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
         message = string.Empty;
         if (!IsConnected || _experiment is not { } exp)
         {
@@ -418,6 +558,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public void Disconnect()
     {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(Disconnect);
+            return;
+        }
+
         IsConnected = false;
         IsMeasuring = false;
         IsMonitoring = false;
@@ -430,9 +576,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             SafeReleaseCom(item);
         _calElementCache.Clear();
 
+        ReleaseMeasureDataItemCache();
         foreach (var item in _measElementCache.Values)
             SafeReleaseCom(item);
         _measElementCache.Clear();
+        _activeMeasureLabels.Clear();
+        _lastActiveLabelsRefreshUtc = DateTime.MinValue;
 
         SafeReleaseCom(_expEnvironment);
         SafeReleaseCom(_experiment);
@@ -456,8 +605,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         object? activeExpObj = null;
         try
         {
-            // 1. 每 5 輪 (~1 秒) 確認一次前景 Experiment 是否被關閉，減少每輪跨行程 COM 開銷
-            if (++_validateTickCounter % 5 == 1 && _inca is not null)
+            // 1. 每 25 輪 (~2.5 秒) 確認一次前景 Experiment 是否被關閉，減少每輪跨行程 COM 開銷
+            if (++_validateTickCounter % 25 == 1 && _inca is not null)
             {
                 dynamic incaApp = _inca;
                 activeExpObj = incaApp.GetOpenedExperiment();
@@ -470,9 +619,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                 }
             }
 
-            // 2. 探測已綁定的 _experiment 是否仍存活，並同步更新量測運行狀態
-            dynamic boundExp = _experiment;
-            IsMeasuring = Convert.ToBoolean(boundExp.IsMeasurementRunning());
+            // 2. 高速監控期間每 5 輪 (~0.5 秒) 探測一次 IsMeasurementRunning()，省下 80% 輪詢的額外跨行程 COM 往返
+            if (!IsMonitoring || !IsMeasuring || _measDataItemCache.Count == 0 || _validateTickCounter % 5 == 1)
+            {
+                dynamic boundExp = _experiment;
+                IsMeasuring = Convert.ToBoolean(boundExp.IsMeasurementRunning());
+            }
 
             _consecutiveValidateFails = 0;
             return true;
@@ -527,6 +679,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     // =========================================================================
     public double ReadScalar(string name)
     {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(() => ReadScalar(name));
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -545,6 +700,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public void WriteScalar(string name, double value)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(() => WriteScalar(name, value));
+            return;
+        }
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -562,6 +723,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public double[] ReadCurve1D(string name)
     {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(() => ReadCurve1D(name));
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -585,6 +749,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public void WriteCurve1D(string name, double[] values)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(() => WriteCurve1D(name, values));
+            return;
+        }
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -602,6 +772,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public double[,] ReadMap2D(string name)
     {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(() => ReadMap2D(name));
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -625,6 +798,12 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
     public void WriteMap2D(string name, double[,] values)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(() => WriteMap2D(name, values));
+            return;
+        }
+
         EnsureConnected();
         dynamic elem = GetCalibrationElement(name);
         dynamic calObj = elem.GetValue();
@@ -811,6 +990,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// </summary>
     public bool TrySyncParameterFromInca(CalibrationParameter param, out string info)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TrySyncParameterFromInca(param, out string i);
+                return (ok, i);
+            });
+            info = r.i;
+            return r.ok;
+        }
+
         info = string.Empty;
         if (!IsConnected || _experiment is not { } exp || param == null)
             return false;
@@ -951,6 +1141,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>快速取得目前開啟的 Experiment 名稱與第一個裝置的 Project / Dataset 名稱（耗時 &lt; 5 ms）。</summary>
     public (string ExperimentName, string DatasetInfo) GetCurrentDatasetInfo()
     {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(GetCurrentDatasetInfo);
+
         if (!IsConnected || _experiment is not { } exp)
             return (string.Empty, string.Empty);
 
@@ -1533,6 +1726,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// </summary>
     public bool TryGetParameterLimits(string name, out CalibrationLimitsInfo limits)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryGetParameterLimits(name, out CalibrationLimitsInfo l);
+                return (ok, l);
+            });
+            limits = r.l;
+            return r.ok;
+        }
+
         limits = default;
         if (!IsConnected || _experiment == null) return false;
 
@@ -1715,6 +1919,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>僅在 INCA 尚未啟動量測時，由使用者主動觸發 INCA StartMeasurement。</summary>
     public bool TryTriggerIncaHardwareMeasure(out string message)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryTriggerIncaHardwareMeasure(out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
         message = string.Empty;
         if (!IsConnected || _experiment is not { } exp)
         {
@@ -1730,6 +1945,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
 
             IsMeasuring = true;
             IsMonitoring = true;
+            RefreshActiveMeasureLabels();
             message = "已通知 INCA 啟動量測與顯示，並開啟資料傳輸監控。";
             return true;
         }
@@ -1743,6 +1959,17 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
     /// <summary>1. 啟動 INCA 錄製 (等同按下 INCA 紅色圓點 F12；若尚未播放會自動先啟動播放)。</summary>
     public bool TryStartIncaRecording(out string message)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryStartIncaRecording(out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
         message = string.Empty;
         if (!IsConnected || _experiment is not { } exp)
         {
@@ -1821,6 +2048,18 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         string outputFolder, string fileNameWithoutExt, bool useMdf4,
         out string savedPath, out string message)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryStopAndSaveIncaRecording(outputFolder, fileNameWithoutExt, useMdf4, out string sp, out string m);
+                return (ok, sp, m);
+            });
+            savedPath = r.sp;
+            message = r.m;
+            return r.ok;
+        }
+
         savedPath = string.Empty;
         message = string.Empty;
         if (!IsConnected || _experiment is not { } exp)
@@ -2020,6 +2259,15 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         unit = "-";
         if (!IsConnected || _experiment is not { } exp || string.IsNullOrWhiteSpace(resolvedName))
             return false;
+
+        // 0. 優先命中連線/快取時已建立的精準對照表，完全省去多次 COM 試探與 GetAllDevices() 掃描
+        if (_cleanNameToIncaFullName.TryGetValue(resolvedName, out string? mappedFull))
+        {
+            int sIdx = mappedFull.IndexOf('\\');
+            resolvedName = sIdx > 0 ? mappedFull[..sIdx].Trim() : resolvedName;
+            deviceName = sIdx > 0 ? mappedFull[(sIdx + 1)..].Trim() : "XCP:1";
+            return true;
+        }
 
         string[] candidates = new[]
         {
@@ -2238,10 +2486,20 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             return false;
 
         string key = name.Trim();
-        if (_missingElements.Contains(key))
+        if (_missingElements.Contains(key) || _inactiveElements.Contains(key))
             return false;
 
-        // 若該變數未在 INCA Measure Window 開通採樣（曾超時或失敗），依退避計數降頻，不拖垮高速通道
+        // 1. 透過 INCA 官方 GetAllActiveMeasureLabels() 快速過濾 NotInUse 變數，0ms 略過絕不觸發 2.1 秒 Error #54
+        if (_activeMeasureLabels.Count == 0 && (DateTime.UtcNow - _lastActiveLabelsRefreshUtc).TotalSeconds > 2.0)
+            RefreshActiveMeasureLabels();
+
+        if (_activeMeasureLabels.Count > 0 && !_activeMeasureLabels.Contains(key))
+        {
+            LastReadError = $"{key}: 未在 INCA Measure Window 啟用 (NotInUse)";
+            return false;
+        }
+
+        // 若該變數曾連續超時或失敗，依退避計數降頻，不拖垮高速通道
         if (_slowSkipCounter.TryGetValue(key, out int skip) && skip > 0)
         {
             _slowSkipCounter[key] = skip - 1;
@@ -2256,57 +2514,141 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             _slowProbedThisRound = true;
         }
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        if (!_measElementCache.TryGetValue(key, out dynamic? elem) || elem is not { } validElem)
+        long startTs = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        // 2. 快取持久 MeasureDataItem (MeasureScalarData) 句柄：每輪僅需 1 次 COM 呼叫，零 RCW 建置與釋放開銷
+        if (!_measDataItemCache.TryGetValue(key, out var handle))
         {
-            // 優先嘗試純變數名，再嘗試映射的 XCP:1 完整名
-            try { elem = exp.GetMeasureElement(key); } catch { elem = null; }
-
-            if (elem is null && _cleanNameToIncaFullName.TryGetValue(key, out string? mapped) &&
-                !string.Equals(mapped, key, StringComparison.OrdinalIgnoreCase))
+            if (!_measElementCache.TryGetValue(key, out dynamic? elem) || elem is not { } validElem)
             {
-                try { elem = exp.GetMeasureElement(mapped); } catch { elem = null; }
+                if (_cleanNameToIncaFullName.Count > 0 && !_cleanNameToIncaFullName.ContainsKey(key) && !key.Contains('\\'))
+                {
+                    _missingElements.Add(key);
+                    LastReadError = $"Experiment 中無此量測元件: {key}";
+                    return false;
+                }
+
+                try { elem = exp.GetMeasureElement(key); } catch { elem = null; }
+
+                if (elem is null && _cleanNameToIncaFullName.TryGetValue(key, out string? mapped) &&
+                    !string.Equals(mapped, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { elem = exp.GetMeasureElement(mapped); } catch { elem = null; }
+                }
+
+                if (elem == null && !key.Contains('\\'))
+                {
+                    try { elem = exp.GetMeasureElement($"{key}\\XCP:1"); } catch { elem = null; }
+                }
+
+                if (elem is not { } foundElem)
+                {
+                    _missingElements.Add(key);
+                    LastReadError = $"找不到量測元件: {key}";
+                    return false;
+                }
+                validElem = foundElem;
+                _measElementCache[key] = validElem;
             }
 
-            if (elem == null && !key.Contains('\\'))
+            object? diObj = null;
+            try
             {
-                try { elem = exp.GetMeasureElement($"{key}\\XCP:1"); } catch { elem = null; }
-            }
+                diObj = validElem.GetValue();
+                if (diObj == null)
+                {
+                    LastReadError = $"{key}: GetValue() 回傳 null";
+                    return false;
+                }
 
-            if (elem is not { } foundElem)
+                dynamic diDyn = diObj;
+                string rate = string.Empty;
+                string physType = string.Empty;
+                try { rate = Convert.ToString(diDyn.GetCurrentAcquisitionRate()) ?? string.Empty; } catch { }
+                try { physType = Convert.ToString(diDyn.GetPhysType()) ?? string.Empty; } catch { }
+
+                // 判斷是否為曲軸/段同步 Raster（如 segment synchronous）：引擎未發動 (RPM=0) 時無觸發事件，呼叫 GetDoublePhysValue 會阻塞 ~2.2 秒
+                bool isEngineSync = !string.IsNullOrEmpty(rate) &&
+                    !rate.Contains("time", StringComparison.OrdinalIgnoreCase) &&
+                    (rate.Contains("segment", StringComparison.OrdinalIgnoreCase) ||
+                     rate.Contains("synch", StringComparison.OrdinalIgnoreCase) ||
+                     rate.Contains("crank", StringComparison.OrdinalIgnoreCase) ||
+                     rate.Contains("tooth", StringComparison.OrdinalIgnoreCase) ||
+                     rate.Contains("combust", StringComparison.OrdinalIgnoreCase));
+
+                // 依官方 GetPhysType() 決定讀取介面：char/int/bool 直接呼叫 GetImplValue()，避免 WrongResultTypeException
+                bool useImpl = !string.IsNullOrEmpty(physType) &&
+                    !physType.Contains("real", StringComparison.OrdinalIgnoreCase) &&
+                    !physType.Contains("double", StringComparison.OrdinalIgnoreCase) &&
+                    !physType.Contains("float", StringComparison.OrdinalIgnoreCase);
+
+                handle = new CachedMeasureHandle
+                {
+                    DataItemCom = diObj,
+                    AcquisitionRate = rate,
+                    PhysType = physType,
+                    IsEngineSyncRaster = isEngineSync,
+                    UseImplValue = useImpl
+                };
+                _measDataItemCache[key] = handle;
+                diObj = null; // 交由 _measDataItemCache 託管生命週期
+            }
+            catch (Exception ex)
             {
-                _missingElements.Add(key);
-                LastReadError = $"找不到量測元件: {key}";
+                SafeReleaseCom(diObj);
+                LastReadError = $"{key}: 建立 MeasureDataItem 失敗: {ex.Message}";
                 return false;
             }
-            validElem = foundElem;
-            _measElementCache[key] = validElem;
         }
 
-        dynamic? mVal = null;
+        // 3. 引擎未發動 (RPM < 10) 時，直接 0ms 略過 segment synchronous 通道（如 B_sa / B_syn），發動後自動恢復讀取
+        if (handle.IsEngineSyncRaster && _lastKnownRpm < 10.0)
+        {
+            LastReadError = $"{key}: 等待引擎發動 ({handle.AcquisitionRate})";
+            return false;
+        }
+
         try
         {
-            // 讀取物理值 (若 INCA 剛啟動尚未就緒而拋出例外或超時，僅本次回傳 false，不加入黑名單)
-            mVal = validElem.GetValue();
-            if (mVal == null)
+            dynamic di = handle.DataItemCom;
+            try
             {
-                LastReadError = $"{key}: GetValue() 回傳 null";
-                return false;
+                value = handle.UseImplValue
+                    ? Convert.ToDouble(di.GetImplValue())
+                    : Convert.ToDouble(di.GetDoublePhysValue());
             }
-            value = Convert.ToDouble(mVal.GetDoublePhysValue());
-            sw.Stop();
-            elapsedMs = sw.ElapsedMilliseconds;
+            catch (Exception typeEx) when (!handle.UseImplValue &&
+                typeEx.Message.Contains("WrongResultType", StringComparison.OrdinalIgnoreCase))
+            {
+                value = Convert.ToDouble(di.GetImplValue());
+                handle.UseImplValue = true;
+            }
+
+            if (string.Equals(key, "nmot_w", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "nmot", StringComparison.OrdinalIgnoreCase) ||
+                key.StartsWith("nmot_w\\", StringComparison.OrdinalIgnoreCase))
+            {
+                _lastKnownRpm = value;
+            }
+
+            elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
             LastReadError = string.Empty;
 
-            // 超過 50ms 代表該變數非高速 DAQ 通道，採指數退避 (20 -> 60 -> 150 輪)，徹底消除週期性卡頓
+            // 需連續 3 次超過 50ms 才視為非高速 DAQ 通道並退避隔離，避免單次 INCA 拍頻抖動誤殺健康通道
             if (elapsedMs > 50)
             {
-                int lvl = Math.Min(_slowBackoffLevel.GetValueOrDefault(key) + 1, 3);
-                _slowBackoffLevel[key] = lvl;
-                _slowSkipCounter[key] = lvl switch { 1 => 20, 2 => 60, _ => 150 };
+                int slowStreak = _consecutiveSlowCount.TryGetValue(key, out int s) ? s + 1 : 1;
+                _consecutiveSlowCount[key] = slowStreak;
+                if (slowStreak >= 3)
+                {
+                    int lvl = _slowBackoffLevel.TryGetValue(key, out int prev) ? Math.Min(prev + 1, 3) : 1;
+                    _slowBackoffLevel[key] = lvl;
+                    _slowSkipCounter[key] = lvl == 1 ? 150 : (lvl == 2 ? 300 : 600);
+                }
             }
             else
             {
+                _consecutiveSlowCount.Remove(key);
                 _slowSkipCounter.Remove(key);
                 _slowBackoffLevel.Remove(key);
             }
@@ -2315,17 +2657,22 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
         catch (Exception ex)
         {
-            sw.Stop();
-            elapsedMs = sw.ElapsedMilliseconds;
-            int lvl = Math.Min(_slowBackoffLevel.GetValueOrDefault(key) + 1, 3);
+            elapsedMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
+            _validateTickCounter = 0; // 發生異常時下輪立即驗證 IsMeasurementRunning
+            if (IsMeasuring &&
+                (ex.Message.Contains("Error #54", StringComparison.OrdinalIgnoreCase) ||
+                 ex.Message.Contains("action failed", StringComparison.OrdinalIgnoreCase)))
+            {
+                // INCA Measure Window 未啟用或無資料 (Error #54 阻塞 ~2.1 秒)，本輪監控期間直接永久隔離，不再重試造成卡頓
+                _inactiveElements.Add(key);
+                LastReadError = $"{key}: 無即時採樣資料 (Error #54)";
+                return false;
+            }
+            int lvl = _slowBackoffLevel.TryGetValue(key, out int prev) ? Math.Min(prev + 1, 3) : 1;
             _slowBackoffLevel[key] = lvl;
-            _slowSkipCounter[key] = lvl switch { 1 => 20, 2 => 60, _ => 150 };
+            _slowSkipCounter[key] = lvl == 1 ? 150 : (lvl == 2 ? 300 : 600);
             LastReadError = $"{key}: {ex.Message}";
             return false;
-        }
-        finally
-        {
-            SafeReleaseCom(mVal);
         }
     }
 
@@ -2471,5 +2818,9 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         return string.Join(", ", names);
     }
 
-    public void Dispose() => Disconnect();
+    public void Dispose()
+    {
+        Disconnect();
+        _sta.Dispose();
+    }
 }

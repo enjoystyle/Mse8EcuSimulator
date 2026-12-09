@@ -20,6 +20,24 @@ public partial class MainWindow : Window
         InitializeComponent();
         _vm = new MainViewModel();
         DataContext = _vm;
+        Loaded += OnMainWindowLoaded;
+    }
+
+    private async void OnMainWindowLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnMainWindowLoaded;
+        if (App.AutoDiagSeconds > 0)
+        {
+            try
+            {
+                await _vm.RunAutoDiagnosticAsync(App.AutoDiagSeconds);
+            }
+            finally
+            {
+                Close();
+                Application.Current?.Shutdown(0);
+            }
+        }
     }
 
     protected override void OnClosed(EventArgs e)

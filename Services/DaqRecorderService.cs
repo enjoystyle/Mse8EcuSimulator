@@ -40,7 +40,7 @@ public sealed partial class DaqChannelItem : ObservableObject
 
     public string DeviceName { get; set; } = "ECU";
     public string DisplayLabel => $"{Name} ({Description}) [{Unit}]";
-    public string FullDisplayLabel => Name == "__NONE__" ? "（不使用）" : $"[{DeviceName}] {Name} - {Description} ({Unit})";
+    public string FullDisplayLabel => Name == "__NONE__" ? "（不使用）" : (string.IsNullOrWhiteSpace(Unit) ? $"{Name} - {Description}" : $"{Name} - {Description} ({Unit})");
 
     private double _lastValidValue = double.NaN;
     private DateTime _lastValueChangedUtc = DateTime.MinValue;

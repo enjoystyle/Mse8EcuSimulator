@@ -221,7 +221,34 @@ public static class EcuVariableChineseDictionary
 
     private static readonly Dictionary<string, string> _bulkA2lMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _userOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _projectDynamicMap = new(StringComparer.OrdinalIgnoreCase);
     private static bool _loaded;
+
+    /// <summary>
+    /// 切換 Experiment / ECU 版本時清空上一個專案的動態說明字典，
+    /// 僅保留使用者於 a2l_zh_dict.json 手動編輯的高優先級覆寫，徹底杜絕跨專案混用。
+    /// </summary>
+    public static void ResetProjectDynamicDescriptions()
+    {
+        _projectDynamicMap.Clear();
+        _bulkA2lMap.Clear();
+    }
+
+    public static void SetProjectDynamicDescription(string varName, string bilingualDesc)
+    {
+        if (string.IsNullOrWhiteSpace(varName) || string.IsNullOrWhiteSpace(bilingualDesc))
+            return;
+        _projectDynamicMap[varName.Trim()] = bilingualDesc.Trim();
+    }
+
+    public static void LoadProjectDynamicDescriptions(IEnumerable<KeyValuePair<string, string>> entries)
+    {
+        foreach (var kv in entries)
+        {
+            if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                _projectDynamicMap[kv.Key.Trim()] = kv.Value.Trim();
+        }
+    }
 
     public static void RegisterBulkA2lDescriptions(Dictionary<string, string> entries)
     {
@@ -288,22 +315,29 @@ public static class EcuVariableChineseDictionary
         EnsureLoaded();
         string cleanName = varName.Trim();
 
-        // 1. 優先使用使用者在 a2l_zh_dict.json 自訂的中文名稱
+        // 1. 優先使用使用者在 a2l_zh_dict.json 手動自訂的高優先級覆寫
         if (_userOverrides.TryGetValue(cleanName, out string? userZh) && !string.IsNullOrWhiteSpace(userZh))
             return userZh;
 
-        // 2. 精準內建字典命中
-        if (ExactMap.TryGetValue(cleanName, out string? exactZh))
+        // 2. 次優先：目前連線 Experiment 版本專屬的動態字典快取 (DictCache_*.json)
+        if (_projectDynamicMap.TryGetValue(cleanName, out string? dynZh) && !string.IsNullOrWhiteSpace(dynZh))
+            return dynZh;
+
+        // 3. 若呼叫端傳入 INCA / A2L 原始英文 Comment，優先透過離線術語翻譯器轉為「中文 (原文)」
+        string rawComment = a2lDesc?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(rawComment) && rawComment != "INCA 自訂通道")
         {
-            if (string.IsNullOrWhiteSpace(a2lDesc) || a2lDesc == "INCA 自訂通道")
-                return exactZh;
-            if (a2lDesc.StartsWith(exactZh, StringComparison.Ordinal))
-                return a2lDesc;
-            return $"{exactZh} ({a2lDesc})";
+            string bilingual = EcuDescriptionTranslator.TranslateToBilingual(rawComment);
+            if (!string.IsNullOrWhiteSpace(bilingual))
+                return bilingual;
         }
 
-        // 3. 已解析的整份 A2L CHARACTERISTIC/MEASUREMENT 快取字典
-        if (string.IsNullOrWhiteSpace(a2lDesc) && _bulkA2lMap.TryGetValue(cleanName, out string? bulkZh))
+        // 4. 精準內建字典命中 (無 A2L Comment 時作為備援)
+        if (ExactMap.TryGetValue(cleanName, out string? exactZh))
+            return exactZh;
+
+        // 5. 已解析的整份 A2L CHARACTERISTIC/MEASUREMENT 快取字典
+        if (_bulkA2lMap.TryGetValue(cleanName, out string? bulkZh))
             return bulkZh;
 
         // 3. 自動規則翻譯：模組前綴 + 英文 Longname 關鍵詞組 + 字尾特徵

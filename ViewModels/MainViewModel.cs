@@ -361,6 +361,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 _incaPollTimer?.Stop();
                 IsIncaConnected = false;
+                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
                 StatusMessage = $"⚠️ {msg}";
                 IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
                 IncaRunStateBg = "#FEE2E2";
@@ -539,9 +540,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description);
-    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind);
+    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "");
     private sealed class IncaMetadataCacheDto
     {
+        public string ExperimentName { get; set; } = string.Empty;
         public string DatasetInfo { get; set; } = string.Empty;
         public List<IncaMeasureCacheItem> Measures { get; set; } = new();
         public List<IncaCalCacheItem> Calibrations { get; set; } = new();
@@ -552,10 +554,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         string raw = $"{expName}_{dsInfo}";
         foreach (char c in Path.GetInvalidFileNameChars())
             raw = raw.Replace(c, '_');
-        raw = raw.Replace(' ', '_').Replace('/', '_').Replace('\\', '_').Trim('_');
+        raw = raw.Replace(' ', '_').Replace('/', '_').Replace('\\', '_').Replace('|', '_');
+        raw = System.Text.RegularExpressions.Regex.Replace(raw, "_+", "_").Trim('_');
         if (string.IsNullOrWhiteSpace(raw)) raw = "DefaultExperiment";
         string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
-        return Path.Combine(dir, $"Cache_{raw}.json");
+        return Path.Combine(dir, $"DictCache_{raw}.json");
     }
 
     private static void FlushUiProgress()
@@ -619,11 +622,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             var savedSlotNames = KpiSlots.Select(s => s.SelectedChannelName).ToList();
 
-            // 在 UI STA 執行緒快速取得 Experiment / Dataset 名稱 (< 5ms)
+            // 切換/連線新 Experiment 時，先清空上一個專案的動態說明字典（僅保留 a2l_zh_dict.json 手動覆寫）
+            EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+
+            // 在背景 STA 執行緒快速取得 Experiment / Project / Dataset 名稱 (< 5ms)
             var (expName, dsInfo) = _incaTarget.GetCurrentDatasetInfo();
             string cachePath = GetIncaCacheFilePath(expName, dsInfo);
 
-            // 先於背景執行緒檢查並讀取本機 JSON 快取（純檔案 I/O，不碰 COM）
+            // 先於背景執行緒檢查並讀取該 ECU 版本專屬 JSON 字典快取（純檔案 I/O，不碰 COM）
             IncaMetadataCacheDto? cachedDto = null;
             if (!forceRefresh && File.Exists(cachePath))
             {
@@ -634,8 +640,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 });
             }
 
-            List<(string Name, string DeviceName, string FullIncaName)>? rawMeas = null;
-            List<CalibrationParameter>? rawCal = null;
+            List<(string Name, string DeviceName, string FullIncaName, string Comment)>? rawMeas = null;
+            List<(CalibrationParameter Param, string Comment)>? rawCal = null;
             bool usedCache = cachedDto != null &&
                              cachedDto.Measures.Count > 0 &&
                              (string.IsNullOrWhiteSpace(dsInfo) ||
@@ -655,8 +661,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             else
             {
                 ConnectProgressValue = 25;
-                ConnectProgressText = "正在向 INCA 取得量測清單指標...";
-                StatusMessage = "⏳ 正在重新整理 INCA 清單（量測變數掃描中）...";
+                ConnectProgressText = "正在向 INCA 取得量測清單與英文說明...";
+                StatusMessage = "⏳ 首次遇到此 ECU 版本，正在從 INCA 讀取清單與 Description 並自動翻譯...";
 
                 var uiDispatcher = Application.Current?.Dispatcher;
                 var enumRes = await _incaTarget.RunOnStaAsync(() =>
@@ -667,8 +673,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         uiDispatcher?.BeginInvoke(() =>
                         {
                             ConnectProgressValue = pct;
-                            ConnectProgressText = $"正在掃描量測訊號 ({cur:N0} / {total:N0})...";
-                            StatusMessage = $"⏳ 正在掃描量測訊號：{cur:N0} / {total:N0} ({pct}%)";
+                            ConnectProgressText = $"正在掃描量測訊號與說明 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描量測訊號與說明：{cur:N0} / {total:N0} ({pct}%)";
                         });
                     });
 
@@ -678,8 +684,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         uiDispatcher?.BeginInvoke(() =>
                         {
                             ConnectProgressValue = pct;
-                            ConnectProgressText = $"正在掃描標定參數 ({cur:N0} / {total:N0})...";
-                            StatusMessage = $"⏳ 正在掃描標定參數：{cur:N0} / {total:N0} ({pct}%)";
+                            ConnectProgressText = $"正在掃描標定參數與說明 ({cur:N0} / {total:N0})...";
+                            StatusMessage = $"⏳ 正在掃描標定參數與說明：{cur:N0} / {total:N0} ({pct}%)";
                         });
                     });
 
@@ -690,14 +696,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 rawCal = enumRes.cal;
                 if (!string.IsNullOrWhiteSpace(enumRes.fastDs))
                     dsInfo = enumRes.fastDs;
+                cachePath = GetIncaCacheFilePath(expName, dsInfo);
             }
 
             var bgLoad = await Task.Run(() =>
             {
                 if (usedCache && cachedDto != null)
                 {
+                    // 載入本版本專屬字典至記憶體動態層
+                    var dynEntries = new List<KeyValuePair<string, string>>(cachedDto.Measures.Count + cachedDto.Calibrations.Count);
+                    foreach (var m in cachedDto.Measures)
+                    {
+                        if (!string.IsNullOrWhiteSpace(m.Description))
+                            dynEntries.Add(new KeyValuePair<string, string>(m.Name, m.Description));
+                    }
+                    foreach (var c in cachedDto.Calibrations)
+                    {
+                        if (!string.IsNullOrWhiteSpace(c.Description))
+                            dynEntries.Add(new KeyValuePair<string, string>(c.Name, c.Description));
+                    }
+                    EcuVariableChineseDictionary.LoadProjectDynamicDescriptions(dynEntries);
+
                     var finalMeas = cachedDto.Measures
-                        .Select(m => new A2lMeasureEntry(m.Name, m.Description, ""))
+                        .Select(m => new A2lMeasureEntry(m.Name, EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description), ""))
                         .ToList();
 
                     var kpiList = new List<DaqChannelItem>(cachedDto.Measures.Count + 1)
@@ -707,21 +728,41 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     };
                     foreach (var m in cachedDto.Measures)
                     {
-                        kpiList.Add(new DaqChannelItem(m.Name, m.Description, "", "#2563EB", _ => 0, false)
+                        string desc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description);
+                        kpiList.Add(new DaqChannelItem(m.Name, desc, "", "#2563EB", _ => 0, false)
                         {
                             DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
                         });
                     }
 
                     var calParams = cachedDto.Calibrations
-                        .Select(c => new CalibrationParameter { Name = c.Name, Kind = c.Kind })
+                        .Select(c => new CalibrationParameter
+                        {
+                            Name = c.Name,
+                            Kind = c.Kind,
+                            LongName = EcuVariableChineseDictionary.ResolveChineseDescription(c.Name, c.Description)
+                        })
                         .ToList();
 
                     return (finalMeas, kpiList, calParams, dsInfo, usedCache: true);
                 }
 
-                var measSrc = rawMeas ?? new List<(string Name, string DeviceName, string FullIncaName)>();
-                var calParamsLive = rawCal ?? new List<CalibrationParameter>();
+                var measSrc = rawMeas ?? new List<(string Name, string DeviceName, string FullIncaName, string Comment)>();
+                var calSrc = rawCal ?? new List<(CalibrationParameter Param, string Comment)>();
+
+                var calParamsLive = new List<CalibrationParameter>(calSrc.Count);
+                var cacheCalList = new List<IncaCalCacheItem>(calSrc.Count);
+                foreach (var (param, comment) in calSrc)
+                {
+                    string bilingual = EcuDescriptionTranslator.TranslateToBilingual(comment);
+                    string resolved = !string.IsNullOrWhiteSpace(bilingual)
+                        ? bilingual
+                        : EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, "");
+                    EcuVariableChineseDictionary.SetProjectDynamicDescription(param.Name, resolved);
+                    param.LongName = EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, resolved);
+                    calParamsLive.Add(param);
+                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved));
+                }
 
                 var calNameSet = new HashSet<string>(
                     calParamsLive.Select(p => p.Name),
@@ -742,13 +783,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                 foreach (var m in sortedMeas)
                 {
-                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, "");
-                    finalMeasLive.Add(new A2lMeasureEntry(m.Name, zh, ""));
-                    kpiListLive.Add(new DaqChannelItem(m.Name, zh, "", "#2563EB", _ => 0, false)
+                    string bilingual = EcuDescriptionTranslator.TranslateToBilingual(m.Comment);
+                    string resolved = !string.IsNullOrWhiteSpace(bilingual)
+                        ? bilingual
+                        : EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, "");
+                    EcuVariableChineseDictionary.SetProjectDynamicDescription(m.Name, resolved);
+                    string finalDesc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, resolved);
+
+                    finalMeasLive.Add(new A2lMeasureEntry(m.Name, finalDesc, ""));
+                    kpiListLive.Add(new DaqChannelItem(m.Name, finalDesc, "", "#2563EB", _ => 0, false)
                     {
                         DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
                     });
-                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, zh));
+                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved));
                 }
 
                 try
@@ -756,9 +803,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
                     var dto = new IncaMetadataCacheDto
                     {
+                        ExperimentName = expName,
                         DatasetInfo = dsInfo,
                         Measures = cacheMeasList,
-                        Calibrations = calParamsLive.Select(c => new IncaCalCacheItem(c.Name, c.Kind)).ToList()
+                        Calibrations = cacheCalList
                     };
                     File.WriteAllText(cachePath, JsonSerializer.Serialize(dto));
                 }
@@ -818,6 +866,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     ch.IsAvailableInA2l = true;
                     ch.LinkStatus = "待命";
+                    ch.Description = EcuVariableChineseDictionary.ResolveChineseDescription(ch.Name, "");
                 }
             }
             ApplyWatchFilter();

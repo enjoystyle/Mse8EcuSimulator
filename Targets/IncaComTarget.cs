@@ -1217,12 +1217,51 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
-    /// <summary>極速版標定清單枚舉：每個元件僅呼叫 1 次 GetName()，不讀取 Comment/Type，省下 66% 跨行程 COM 呼叫。</summary>
-    public List<CalibrationParameter> FetchAllCalibrationMetadataFromIncaFast(
+    /// <summary>
+    /// 讀取 INCA 量測/標定元件的原始 Description / LongIdentifier：
+    /// 先嘗試 el.GetComment()，若為空再透過 el.GetDatabaseObject() / GetAsap2Label() 取得 A2L 原始 LongIdentifier，
+    /// 並確保所有中繼 COM 物件皆透過 SafeReleaseCom 釋放。
+    /// </summary>
+    private static string TryReadElementComment(dynamic el)
+    {
+        try
+        {
+            string? c = Convert.ToString(el.GetComment());
+            if (!string.IsNullOrWhiteSpace(c))
+                return c.Trim();
+        }
+        catch { }
+
+        object? dbObj = null;
+        try
+        {
+            try { dbObj = el.GetDatabaseObject(); } catch { dbObj = null; }
+            if (dbObj == null)
+            {
+                try { dbObj = el.GetAsap2Label(); } catch { dbObj = null; }
+            }
+            if (dbObj != null)
+            {
+                string? c = Convert.ToString(((dynamic)dbObj).GetComment());
+                if (!string.IsNullOrWhiteSpace(c))
+                    return c.Trim();
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(dbObj);
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>極速版標定清單枚舉：同時讀取 Name 與 Comment (Description / LongIdentifier)，並即時回報進度。</summary>
+    public List<(CalibrationParameter Param, string Comment)> FetchAllCalibrationMetadataFromIncaFast(
         out string datasetInfo,
         Action<int, int>? onProgress = null)
     {
-        var result = new List<CalibrationParameter>(4096);
+        var result = new List<(CalibrationParameter Param, string Comment)>(4096);
         var (_, dsInfo) = GetCurrentDatasetInfo();
         datasetInfo = dsInfo;
         if (!IsConnected || _experiment is not { } exp) return result;
@@ -1239,7 +1278,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                 foreach (object? item in arr)
                 {
                     idx++;
-                    if (idx % 400 == 0 || idx == total)
+                    if (idx % 200 == 0 || idx == total)
                         onProgress?.Invoke(idx, total);
 
                     if (item == null) continue;
@@ -1253,11 +1292,14 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                         string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
                         if (!seen.Add(cleanName)) continue;
 
-                        result.Add(new CalibrationParameter
+                        string comment = TryReadElementComment(el);
+                        var param = new CalibrationParameter
                         {
                             Name = cleanName,
-                            Kind = DcmBlockKind.Festwert
-                        });
+                            Kind = DcmBlockKind.Festwert,
+                            LongName = comment
+                        };
+                        result.Add((param, comment));
                     }
                     catch { }
                     finally
@@ -1276,11 +1318,11 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         return result;
     }
 
-    /// <summary>極速版量測清單枚舉：每個元件僅呼叫 1 次 GetName()，省下 14,800+ 次跨行程 COM 呼叫。</summary>
-    public List<(string Name, string DeviceName, string FullIncaName)> FetchAllMeasureMetadataFromIncaFast(
+    /// <summary>極速版量測清單枚舉：同時讀取 Name 與 Comment (Description / LongIdentifier)，並即時回報進度。</summary>
+    public List<(string Name, string DeviceName, string FullIncaName, string Comment)> FetchAllMeasureMetadataFromIncaFast(
         Action<int, int>? onProgress = null)
     {
-        var result = new List<(string Name, string DeviceName, string FullIncaName)>(8192);
+        var result = new List<(string Name, string DeviceName, string FullIncaName, string Comment)>(8192);
         _cleanNameToIncaFullName.Clear();
         ResetElementCaches();
 
@@ -1298,7 +1340,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                 foreach (object? item in arr)
                 {
                     idx++;
-                    if (idx % 400 == 0 || idx == total)
+                    if (idx % 200 == 0 || idx == total)
                         onProgress?.Invoke(idx, total);
 
                     if (item == null) continue;
@@ -1320,7 +1362,8 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
                         _cleanNameToIncaFullName[fullName] = fullName;
 
                         if (!seen.Add(cleanName)) continue;
-                        result.Add((cleanName, devName, fullName));
+                        string comment = TryReadElementComment(el);
+                        result.Add((cleanName, devName, fullName, comment));
                     }
                     catch { }
                     finally

@@ -595,11 +595,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             try
             {
-                if (!_incaTarget.IsConnected)
-                {
-                    string connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
-                    StatusMessage = connMsg;
-                }
+                // 每次按下連線皆重新綁定 INCA 目前前景開啟的 Experiment，確保切換不同廠牌/A2L 時立即偵測到變更
+                string connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                StatusMessage = connMsg;
                 IsIncaConnected = true;
             }
             catch (Exception ex)
@@ -638,14 +636,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             List<(string Name, string DeviceName, string FullIncaName)>? rawMeas = null;
             List<CalibrationParameter>? rawCal = null;
-            bool usedCache = cachedDto != null && cachedDto.Measures.Count > 0;
+            bool usedCache = cachedDto != null &&
+                             cachedDto.Measures.Count > 0 &&
+                             (string.IsNullOrWhiteSpace(dsInfo) ||
+                              string.Equals(cachedDto.DatasetInfo, dsInfo, StringComparison.OrdinalIgnoreCase));
 
             if (usedCache && cachedDto != null)
             {
                 if (!string.IsNullOrWhiteSpace(cachedDto.DatasetInfo))
                     dsInfo = cachedDto.DatasetInfo;
-                _incaTarget.RestoreCleanNameMappings(
-                    cachedDto.Measures.Select(m => (m.Name, m.FullIncaName)));
+                var mappings = cachedDto.Measures.Select(m => (m.Name, m.FullIncaName)).ToList();
+                await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.RestoreCleanNameMappings(mappings);
+                    return true;
+                });
             }
             else
             {

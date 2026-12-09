@@ -1138,7 +1138,7 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
         }
     }
 
-    /// <summary>快速取得目前開啟的 Experiment 名稱與第一個裝置的 Project / Dataset 名稱（耗時 &lt; 5 ms）。</summary>
+    /// <summary>快速取得目前開啟的 Experiment 名稱與 ECU 裝置的 Project / Dataset 名稱（耗時 &lt; 5 ms）。</summary>
     public (string ExperimentName, string DatasetInfo) GetCurrentDatasetInfo()
     {
         if (!_sta.IsOnStaThread)
@@ -1155,27 +1155,39 @@ public sealed class IncaComTarget : ICalibrationTarget, IDisposable
             devices = exp.GetAllDevices();
             if (devices is Array devArr && devArr.Length > 0)
             {
-                object? firstDevObj = devArr.GetValue(0);
-                if (firstDevObj != null)
+                var ecuInfos = new List<string>();
+                for (int i = 0; i < devArr.Length; i++)
                 {
-                    dynamic firstDev = firstDevObj;
+                    object? devObj = devArr.GetValue(i);
+                    if (devObj == null) continue;
+                    dynamic dev = devObj;
                     object? projObj = null;
                     object? dsObj = null;
                     try
                     {
-                        projObj = firstDev.GetProject();
-                        dsObj = firstDev.GetDataset();
+                        string devName = "";
+                        try { devName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+                        if (devName.Equals("CalcDev", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        try { projObj = dev.GetProject(); } catch { }
+                        try { dsObj = dev.GetDataset(); } catch { }
                         string pName = projObj != null ? (Convert.ToString(((dynamic)projObj).GetName()) ?? "") : "";
                         string dName = dsObj != null ? (Convert.ToString(((dynamic)dsObj).GetName()) ?? "") : "";
-                        dsInfo = $"{pName} / {dName}".Trim(' ', '/');
+                        string combined = $"{pName} / {dName}".Trim(' ', '/');
+                        if (!string.IsNullOrWhiteSpace(combined))
+                            ecuInfos.Add(combined);
                     }
                     finally
                     {
                         SafeReleaseCom(dsObj);
                         SafeReleaseCom(projObj);
-                        SafeReleaseCom(firstDevObj);
+                        SafeReleaseCom(devObj);
                     }
                 }
+                if (ecuInfos.Count > 0)
+                    dsInfo = string.Join(" | ", ecuInfos.Distinct(StringComparer.OrdinalIgnoreCase));
+                else if (DeviceNames.Count > 0)
+                    dsInfo = string.Join("_", DeviceNames);
             }
         }
         catch { }

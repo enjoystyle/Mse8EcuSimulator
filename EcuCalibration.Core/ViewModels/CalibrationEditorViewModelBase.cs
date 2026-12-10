@@ -90,6 +90,18 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _selectedScalarText = "0";
     [ObservableProperty] private string _selectedParameterRangeText = string.Empty;
     [ObservableProperty] private DataView? _selectedTableView;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCalibrationReadOnly))]
+    private bool _canEditCalibration = true;
+
+    public bool IsCalibrationReadOnly => !CanEditCalibration;
+
+    protected bool EnsureCanEditCalibration()
+    {
+        if (CanEditCalibration) return true;
+        StatusMessage = "🔒 目前 INCA 位於 Reference Page (RP 唯讀)，禁止修改！請先點擊上方「RP」切換至 WP。";
+        return false;
+    }
     [ObservableProperty] private double _mapGridFontSize = 12.0;
     [ObservableProperty] private double _mapGridColumnWidth = 68.0;
 
@@ -762,6 +774,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void ToggleAutoFuelCalibration()
     {
+        if (!EnsureCanEditCalibration()) return;
         SyncAutoFuelConfigFromUi();
         IsAutoFuelCalRunning = !IsAutoFuelCalRunning;
         AutoCalibrator.Config.IsRunning = IsAutoFuelCalRunning;
@@ -828,6 +841,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     public void RunSmoothModeA(int minR, int maxR, int minC, int maxC, bool hasSelection)
     {
+        if (!EnsureCanEditCalibration()) return;
         if (AutoCalibrator.CompletedCellCount == 0)
         {
             MessageBox.Show("目前尚無已達標（亮綠色）的錨點格點。\n請先完成部分工況點自動標定後，或改用「B:圈選自由平滑」。",
@@ -858,6 +872,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     public void RunSmoothModeB(int minR, int maxR, int minC, int maxC, bool hasSelection)
     {
+        if (!EnsureCanEditCalibration()) return;
         if (!hasSelection)
         {
             MessageBox.Show("請先用滑鼠在下方 MAP 表格拖曳圈選要局部平滑的範圍（建議至少 2×2、3×3 或單列/單欄 ≥ 3 格）。",
@@ -882,6 +897,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     public void ApplyAutoFuelMapEdits()
     {
+        if (!EnsureCanEditCalibration()) return;
         if (AutoFuelMapView?.Table is not DataTable dt) return;
         var meta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
         if (meta == null) return;
@@ -900,6 +916,19 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             }
         }
 
+        bool anyChanged = beforeMap.GetLength(0) != rows || beforeMap.GetLength(1) != cols;
+        if (!anyChanged)
+        {
+            for (int r = 0; r < rows && !anyChanged; r++)
+                for (int c = 0; c < cols; c++)
+                    if (Math.Abs(newMap[r, c] - beforeMap[r, c]) > 1e-12)
+                    {
+                        anyChanged = true;
+                        break;
+                    }
+        }
+        if (!anyChanged) return;
+
         UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, newMap, "自動標定表手動編輯/貼上");
         _target.WriteMap2D(meta.Name, newMap);
         SyncAfterAutoFuelMapChange();
@@ -909,35 +938,51 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void UndoCalibration()
     {
-        if (UndoRedo.Undo(_target, out string? param, out string msg))
+        if (!EnsureCanEditCalibration()) return;
+        try
         {
-            if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
-                RebuildAutoFuelMapView();
-            if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
-                LoadSelectedParameterToEditor(param);
-            RefreshDiffList();
-            DirtyVersion++;
-            AutoFuelVisualVersion++;
-            if (param != null) RaiseMapDataUpdated(param);
+            if (UndoRedo.Undo(_target, out string? param, out string msg))
+            {
+                if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    RebuildAutoFuelMapView();
+                if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
+                    LoadSelectedParameterToEditor(param);
+                RefreshDiffList();
+                DirtyVersion++;
+                AutoFuelVisualVersion++;
+                if (param != null) RaiseMapDataUpdated(param);
+            }
+            StatusMessage = msg;
         }
-        StatusMessage = msg;
+        catch (Exception ex)
+        {
+            StatusMessage = $"⚠️ 復原寫入失敗：{ex.Message}";
+        }
     }
 
     [RelayCommand]
     private void RedoCalibration()
     {
-        if (UndoRedo.Redo(_target, out string? param, out string msg))
+        if (!EnsureCanEditCalibration()) return;
+        try
         {
-            if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
-                RebuildAutoFuelMapView();
-            if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
-                LoadSelectedParameterToEditor(param);
-            RefreshDiffList();
-            DirtyVersion++;
-            AutoFuelVisualVersion++;
-            if (param != null) RaiseMapDataUpdated(param);
+            if (UndoRedo.Redo(_target, out string? param, out string msg))
+            {
+                if (param != null && string.Equals(param, AutoFuelTargetMapName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    RebuildAutoFuelMapView();
+                if (param != null && string.Equals(param, SelectedParameterName, StringComparison.OrdinalIgnoreCase))
+                    LoadSelectedParameterToEditor(param);
+                RefreshDiffList();
+                DirtyVersion++;
+                AutoFuelVisualVersion++;
+                if (param != null) RaiseMapDataUpdated(param);
+            }
+            StatusMessage = msg;
         }
-        StatusMessage = msg;
+        catch (Exception ex)
+        {
+            StatusMessage = $"⚠️ 重做寫入失敗：{ex.Message}";
+        }
     }
 
     protected void SyncAfterAutoFuelMapChange()
@@ -1248,6 +1293,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void RevertSelectedParameter()
     {
+        if (!EnsureCanEditCalibration()) return;
         if (string.IsNullOrWhiteSpace(SelectedParameterName)) return;
 
         if (DiffService.RevertParameter(_calibration, SelectedParameterName))
@@ -1414,6 +1460,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void ApplySelectedParameter()
     {
+        if (!EnsureCanEditCalibration()) return;
         if (string.IsNullOrWhiteSpace(SelectedParameterName)) return;
 
         var meta = _target.GetParameterMetadata(SelectedParameterName);

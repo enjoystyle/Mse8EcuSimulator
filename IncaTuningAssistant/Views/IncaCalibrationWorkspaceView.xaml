@@ -210,13 +210,13 @@
                             <DockPanel LastChildFill="False">
                                 <TextBlock Text="圈選批次：" VerticalAlignment="Center" FontSize="11" Foreground="#444" Margin="0,0,4,0"/>
                                 <TextBox x:Name="IncaBatchOperandBox" Text="1.0" Width="62" Padding="3,1" FontFamily="Consolas" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
-                                <Button Content="=" ToolTip="設為指定值" Click="OnBatchOpClick" Tag="=" Width="28" Margin="1,0" FontWeight="Bold"/>
-                                <Button Content="+" ToolTip="選取範圍加上數值" Click="OnBatchOpClick" Tag="+" Width="28" Margin="1,0" FontWeight="Bold"/>
-                                <Button Content="-" ToolTip="選取範圍減去數值" Click="OnBatchOpClick" Tag="-" Width="28" Margin="1,0" FontWeight="Bold"/>
-                                <Button Content="×" ToolTip="選取範圍乘以倍率" Click="OnBatchOpClick" Tag="*" Width="28" Margin="1,0" FontWeight="Bold"/>
-                                <Button Content="÷" ToolTip="選取範圍除以倍率" Click="OnBatchOpClick" Tag="/" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="=" ToolTip="設為指定值" Click="OnBatchOpClick" Tag="=" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="+" ToolTip="選取範圍加上數值" Click="OnBatchOpClick" Tag="+" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="-" ToolTip="選取範圍減去數值" Click="OnBatchOpClick" Tag="-" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="×" ToolTip="選取範圍乘以倍率" Click="OnBatchOpClick" Tag="*" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0" FontWeight="Bold"/>
+                                <Button Content="÷" ToolTip="選取範圍除以倍率" Click="OnBatchOpClick" Tag="/" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0" FontWeight="Bold"/>
                                 <Button Content="📋" ToolTip="複製選取區塊 (Ctrl+C)" Click="OnCopyCellsClick" Width="28" Margin="6,0,1,0"/>
-                                <Button Content="📥" ToolTip="貼上數值區塊 (Ctrl+V)" Click="OnPasteCellsClick" Width="28" Margin="1,0"/>
+                                <Button Content="📥" ToolTip="貼上數值區塊 (Ctrl+V)" Click="OnPasteCellsClick" IsEnabled="{Binding CanEditCalibration}" Width="28" Margin="1,0"/>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
                                     <Button Command="{Binding ZoomOutMapGridCommand}" ToolTip="縮小表格字體與欄寬 (A-)"
                                             Padding="6,2" Margin="0,0,3,0" Background="#F1F5F9" BorderBrush="#CBD5E1">
@@ -240,7 +240,7 @@
                                     Visibility="{Binding IsSelectedScalar, Converter={StaticResource BoolToVis}}"
                                     Orientation="Horizontal" VerticalAlignment="Top" Margin="0,8">
                             <TextBlock Text="標量數值 (WERT)：" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <TextBox Text="{Binding SelectedScalarText, UpdateSourceTrigger=PropertyChanged}" Width="140" Padding="4,2" FontFamily="Consolas"/>
+                            <TextBox Text="{Binding SelectedScalarText, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsCalibrationReadOnly}" Width="140" Padding="4,2" FontFamily="Consolas"/>
                         </StackPanel>
 
                         <DataGrid x:Name="IncaParamDataGrid"
@@ -248,6 +248,7 @@
                                   ItemsSource="{Binding SelectedTableView}"
                                   AutoGenerateColumns="True"
                                   AutoGeneratingColumn="OnAutoGeneratingMapColumn"
+                                  IsReadOnly="{Binding IsCalibrationReadOnly}"
                                   CanUserAddRows="False"
                                   CanUserDeleteRows="False"
                                   CanUserSortColumns="False"
@@ -300,8 +301,8 @@
                         </DataGrid>
 
                         <UniformGrid Grid.Row="5" Columns="2" Margin="0,6,0,0">
-                            <Button Content="✔ 寫入 INCA WP" Command="{Binding ApplySelectedParameterCommand}" Padding="6,6" Margin="0,0,3,0" FontWeight="Bold" Background="#E3F2FD"/>
-                            <Button Content="↺ 還原此參數原始值" Command="{Binding RevertSelectedParameterCommand}" Padding="6,6" Margin="3,0,0,0" Background="#FFF8E1"/>
+                            <Button Content="✔ 寫入 INCA WP" Command="{Binding ApplySelectedParameterCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,6" Margin="0,0,3,0" FontWeight="Bold" Background="#E3F2FD"/>
+                            <Button Content="↺ 還原此參數原始值" Command="{Binding RevertSelectedParameterCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,6" Margin="3,0,0,0" Background="#FFF8E1"/>
                         </UniformGrid>
                     </Grid>
                 </TabItem>
@@ -553,15 +554,15 @@
                         <!-- 3. 控制按鈕、兩種平滑模式與顏色圖例 -->
                         <DockPanel Grid.Row="4" Margin="0,0,0,5">
                             <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal">
-                                <Button Content="▶ 啟動/暫停" Command="{Binding ToggleAutoFuelCalibrationCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
-                                <Button Content="✔ 寫入修改" Command="{Binding ApplyAutoFuelMapEditsCommand}" ToolTip="將手動修改或貼上的數值寫入 INCA" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="SemiBold"/>
-                                <Button Content="〰 A:錨定平滑" Click="OnSmoothModeAClick" ToolTip="鎖定綠格不變，平滑圈選範圍（未圈選則全表）" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
-                                <Button Content="〰 B:圈選自由平滑" Click="OnSmoothModeBClick" ToolTip="不鎖定綠格，保留圈選外框並平滑內部（適合手動改完後使用）" Padding="6,4" Margin="0,0,4,2" Background="#F3E8FF"/>
+                                <Button Content="▶ 啟動/暫停" Command="{Binding ToggleAutoFuelCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
+                                <Button Content="✔ 寫入修改" Command="{Binding ApplyAutoFuelMapEditsCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="將手動修改或貼上的數值寫入 INCA" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="SemiBold"/>
+                                <Button Content="〰 A:錨定平滑" Click="OnSmoothModeAClick" IsEnabled="{Binding CanEditCalibration}" ToolTip="鎖定綠格不變，平滑圈選範圍（未圈選則全表）" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
+                                <Button Content="〰 B:圈選自由平滑" Click="OnSmoothModeBClick" IsEnabled="{Binding CanEditCalibration}" ToolTip="不鎖定綠格，保留圈選外框並平滑內部（適合手動改完後使用）" Padding="6,4" Margin="0,0,4,2" Background="#F3E8FF"/>
                                 <Button Content="📈 曲線圖" Click="OnShowMapCurveChartClick" ToolTip="開啟獨立 2D MAP / 1D 曲線圖形檢視視窗" Padding="6,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
-                                <Button Content="↩" Command="{Binding UndoCalibrationCommand}" ToolTip="復原上一步 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
-                                <Button Content="↪" Command="{Binding RedoCalibrationCommand}" ToolTip="重做下一步 (Ctrl+Y)" Padding="5,4" Margin="0,0,4,2"/>
+                                <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原上一步 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
+                                <Button Content="↪" Command="{Binding RedoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="重做下一步 (Ctrl+Y)" Padding="5,4" Margin="0,0,4,2"/>
                                 <Button Content="📋 複製" Click="OnAutoFuelCopyClick" Padding="5,4" Margin="0,0,2,2"/>
-                                <Button Content="📥 貼上" Click="OnAutoFuelPasteClick" Padding="5,4" Margin="0,0,4,2"/>
+                                <Button Content="📥 貼上" Click="OnAutoFuelPasteClick" IsEnabled="{Binding CanEditCalibration}" Padding="5,4" Margin="0,0,4,2"/>
                                 <Button Content="↺ 清除進度" Command="{Binding ResetAutoFuelProgressCommand}" Padding="6,4" Margin="0,0,6,2"/>
                             </WrapPanel>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -577,6 +578,7 @@
                                   ItemsSource="{Binding AutoFuelMapView}"
                                   AutoGenerateColumns="True"
                                   AutoGeneratingColumn="OnAutoFuelGeneratingColumn"
+                                  IsReadOnly="{Binding IsCalibrationReadOnly}"
                                   CanUserAddRows="False"
                                   CanUserDeleteRows="False"
                                   CanUserSortColumns="False"

@@ -44,6 +44,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     [ObservableProperty] private string _incaRunStateBg = "#FEE2E2";
     [ObservableProperty] private string _incaRunStateFg = "#991B1B";
 
+    [ObservableProperty] private bool _isIncaWorkingPage = true;
+    [ObservableProperty] private string _incaPageBadge = "Page: --";
+    [ObservableProperty] private string _incaPageBg = "#E2E8F0";
+    [ObservableProperty] private string _incaPageFg = "#475569";
+
     public bool IsIncaOnlineMode => true;
 
     private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description);
@@ -76,6 +81,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
                 IncaRunStateBg = "#FEE2E2";
                 IncaRunStateFg = "#991B1B";
+                UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
             });
         };
 
@@ -537,6 +543,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
             ConnectProgressValue = 100;
             RefreshIncaHardwareAndRunState();
+            await _incaTarget.RunOnStaAsync(() =>
+            {
+                _incaTarget.CheckMemoryPageStatus(out _, out bool wp, out _);
+                return wp;
+            });
+            UpdateMemoryPageBadge(connected: true, isWorkingPage: _incaTarget.IsWorkingPage);
             string cacheTag = bgLoad.usedCache ? "⚡ 本機專案快取秒連" : "✅ INCA 極速枚舉並已建立快取";
             StatusMessage = $"{cacheTag}：{_incaTarget.ExperimentName}（量測 {bgLoad.finalMeas.Count:N0} 個 / 標定 {calParamsFinal.Count:N0} 個），請按「▶ 啟動」開始讀取";
         }
@@ -564,7 +576,58 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         IncaMeasureStatusText = "INCA 量測狀態：未啟動";
         ActiveModeBadge = "INCA 工作站 (離線編輯)";
         RefreshIncaHardwareAndRunState();
+        UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
         StatusMessage = "已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）";
+    }
+
+    private void UpdateMemoryPageBadge(bool connected, bool isWorkingPage)
+    {
+        if (!connected)
+        {
+            IsIncaWorkingPage = true;
+            IncaPageBadge = "Page: --";
+            IncaPageBg = "#E2E8F0";
+            IncaPageFg = "#475569";
+            CanEditCalibration = true;
+            return;
+        }
+
+        IsIncaWorkingPage = isWorkingPage;
+        CanEditCalibration = isWorkingPage;
+        if (isWorkingPage)
+        {
+            IncaPageBadge = "WP (可寫入)";
+            IncaPageBg = "#DCFCE7";
+            IncaPageFg = "#166534";
+        }
+        else
+        {
+            IncaPageBadge = "🔒 RP (唯讀)";
+            IncaPageBg = "#FEE2E2";
+            IncaPageFg = "#991B1B";
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleIncaMemoryPageAsync()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            return;
+        }
+
+        bool targetWp = !IsIncaWorkingPage;
+        IncaPageBadge = targetWp ? "切換 WP..." : "切換 RP...";
+        var res = await _incaTarget.RunOnStaAsync(() =>
+        {
+            bool ok = _incaTarget.TrySwitchMemoryPage(targetWp, out string msg);
+            return (ok, msg, _incaTarget.IsWorkingPage);
+        });
+
+        _lastIncaStatusCheckUtc = DateTime.UtcNow;
+        UpdateMemoryPageBadge(connected: true, isWorkingPage: res.Item3);
+        StatusMessage = res.msg;
     }
 
     private void RefreshIncaHardwareAndRunState()
@@ -811,7 +874,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             totalSw = Stopwatch.StartNew();
             var sw = Stopwatch.StartNew();
             shouldMonitor = _incaTarget.IsMonitoring;
-            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 2.5;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 0.6;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldMonitor)
@@ -855,28 +918,31 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 {
                     return (Valid: false, StoppedByInca: false, StatusUpdated: false,
                             Status: default((bool, bool, bool, string)),
+                            IsWp: _incaTarget.IsWorkingPage,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
 
                 bool statusUpdated = false;
                 (bool, bool, bool, string) liveStatus = default;
+                bool isWp = _incaTarget.IsWorkingPage;
                 if (needStatusCheck)
                 {
                     liveStatus = _incaTarget.GetIncaLiveStatus();
+                    _incaTarget.CheckMemoryPageStatus(out _, out isWp, out _);
                     statusUpdated = true;
                 }
 
                 if (!shouldMonitor)
                 {
                     return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
-                            Status: liveStatus,
+                            Status: liveStatus, IsWp: isWp,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
 
                 if (!_incaTarget.IsMeasuring)
                 {
                     return (Valid: true, StoppedByInca: true, StatusUpdated: statusUpdated,
-                            Status: liveStatus,
+                            Status: liveStatus, IsWp: isWp,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
 
@@ -892,7 +958,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 }
 
                 return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
-                        Status: liveStatus, Snapshot: dict);
+                        Status: liveStatus, IsWp: isWp, Snapshot: dict);
             });
             comSw.Stop();
             comReadMs = comSw.ElapsedMilliseconds;
@@ -905,6 +971,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             {
                 _lastIncaStatusCheckUtc = DateTime.UtcNow;
                 UpdateRunStateBadgeFromStatus(bg.Status);
+                UpdateMemoryPageBadge(connected: true, isWorkingPage: bg.IsWp);
             }
 
             if (!shouldMonitor)

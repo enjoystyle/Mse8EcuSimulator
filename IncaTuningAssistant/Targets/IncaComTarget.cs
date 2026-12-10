@@ -59,6 +59,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
     public string TargetName => IsConnected ? $"INCA Online ({ExperimentName})" : "INCA Online (未連線)";
     public bool IsConnected { get; private set; }
+    public bool IsWorkingPage { get; private set; } = true;
     public bool IsMeasuring { get; private set; }
     public bool IsMonitoring { get; set; }
     public bool IsIncaRecording { get; private set; }
@@ -460,6 +461,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
                         try { dataConform = Convert.ToBoolean(dev.CheckDataPagesConform()); } catch { }
                         try { isWorkPage = Convert.ToBoolean(dev.IsTargetOnWorkPage()); } catch { }
+                        IsWorkingPage = isWorkPage;
                         detail = $"{dName} | Page: {(isWorkPage ? "Working Page" : "Reference Page")} | Checksum: {(dataConform ? "一致" : "不一致")}";
                         return true;
                     }
@@ -542,6 +544,84 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         finally { SafeReleaseCom(devices); }
     }
 
+    /// <summary>在 Working Page (WP) 與 Reference Page (RP) 之間直接切換。</summary>
+    public bool TrySwitchMemoryPage(bool toWorkingPage, out string message)
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TrySwitchMemoryPage(toWorkingPage, out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (object? item in devArr)
+                {
+                    if (item == null) continue;
+                    dynamic dev = item;
+                    try
+                    {
+                        string dName = Convert.ToString(dev.GetName()) ?? "";
+                        if (!dName.Contains("XCP", StringComparison.OrdinalIgnoreCase) &&
+                            !dName.Contains("ETK", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        if (toWorkingPage)
+                        {
+                            try { dev.SwitchToWorkingPage(); }
+                            catch { dev.SetWorkingPage(); }
+                        }
+                        else
+                        {
+                            try { dev.SwitchToReferencePage(); }
+                            catch { dev.SetReferencePage(); }
+                        }
+
+                        bool actualWp = toWorkingPage;
+                        for (int retry = 0; retry < 5; retry++)
+                        {
+                            try { actualWp = Convert.ToBoolean(dev.IsTargetOnWorkPage()); } catch { break; }
+                            if (actualWp == toWorkingPage) break;
+                            System.Threading.Thread.Sleep(50);
+                        }
+                        IsWorkingPage = actualWp;
+
+                        message = actualWp
+                            ? $"✅ {dName} 已切換至 Working Page (WP，允許寫入)"
+                            : $"🔒 {dName} 已切換至 Reference Page (RP，唯讀鎖定)";
+                        return true;
+                    }
+                    finally { SafeReleaseCom(item); }
+                }
+            }
+
+            message = "找不到可切換 Memory Page 的 XCP/ETK 裝置。";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            message = $"切換 Memory Page 失敗：{ex.Message}";
+            return false;
+        }
+        finally { SafeReleaseCom(devices); }
+    }
+
     public void Disconnect()
     {
         if (!_sta.IsOnStaThread)
@@ -551,6 +631,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
 
         IsConnected = false;
+        IsWorkingPage = true;
         IsMeasuring = false;
         IsMonitoring = false;
         IsIncaRecording = false;
@@ -653,6 +734,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     {
         IsMonitoring = false;
         IsConnected = false;
+        IsWorkingPage = true;
         IsMeasuring = false;
         IsIncaRecording = false;
         ExperimentName = string.Empty;
@@ -1658,15 +1740,43 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (innerObj != null && Marshal.IsComObject(innerObj))
             {
                 var errors = new List<string>();
-                bool ok = TryInvokeSetPhysValue(innerObj, value, errors);
+                object? sample = null;
+                try { sample = ((dynamic)innerObj).GetDoublePhysValue(); } catch { }
 
-                if (!ok && value is double[,] d2)
-                    ok = TryInvokeSetPhysValue(innerObj, ToObjectArray2D(d2), errors);
-                else if (!ok && value is double[] d1)
-                    ok = TryInvokeSetPhysValue(innerObj, ToObjectArray1D(d1), errors);
+                bool ok = false;
+                if (value is double[,] d2)
+                {
+                    if (sample != null)
+                    {
+                        object? matched = TryBuildMatching2DArray(sample, d2);
+                        if (matched != null)
+                            ok = TryInvokeSetPhysValue(innerObj, matched, errors);
+                    }
 
-                if (!ok && value is double[,] d2Cell)
-                    ok = TrySetCellsIndividually(innerObj, d2Cell, errors);
+                    double[,] d2T = Transpose(d2);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, d2, errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, d2T, errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, ToObjectArray2D(d2T), errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, ToObjectArray2D(d2), errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, ToJaggedObjectArray2D(d2), errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, ToJaggedObjectArray2D(d2T), errors);
+                    if (!ok) ok = TrySetPhysValuesRange2D(innerObj, d2, sample, errors);
+                }
+                else if (value is double[] d1)
+                {
+                    if (sample != null)
+                    {
+                        object? matched = TryBuildMatching1DArray(sample, d1);
+                        if (matched != null)
+                            ok = TryInvokeSetPhysValue(innerObj, matched, errors);
+                    }
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, d1, errors);
+                    if (!ok) ok = TryInvokeSetPhysValue(innerObj, ToObjectArray1D(d1), errors);
+                }
+                else
+                {
+                    ok = TryInvokeSetPhysValue(innerObj, value, errors);
+                }
 
                 if (!ok)
                 {
@@ -1712,6 +1822,125 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
     }
 
+    private static object? TryBuildMatching1DArray(object sample, double[] src)
+    {
+        if (sample is not Array arr || arr.Rank != 1 || arr.Length != src.Length)
+            return null;
+
+        int lb = arr.GetLowerBound(0);
+        Type elemType = arr.GetType().GetElementType() ?? typeof(double);
+        if (lb == 0 && elemType == typeof(double))
+            return src;
+
+        Array dst = Array.CreateInstance(elemType, new[] { src.Length }, new[] { lb });
+        for (int i = 0; i < src.Length; i++)
+            dst.SetValue(elemType == typeof(object) ? (object)src[i] : Convert.ChangeType(src[i], elemType), lb + i);
+        return dst;
+    }
+
+    private static object? TryBuildMatching2DArray(object sample, double[,] grid)
+    {
+        int rows = grid.GetLength(0);
+        int cols = grid.GetLength(1);
+
+        if (sample is Array rect && rect.Rank == 2)
+        {
+            int len0 = rect.GetLength(0);
+            int len1 = rect.GetLength(1);
+            bool transposed = (len0 == cols && len1 == rows && rows != cols);
+            if (!transposed && (len0 != rows || len1 != cols))
+                return null;
+
+            int lb0 = rect.GetLowerBound(0);
+            int lb1 = rect.GetLowerBound(1);
+            Type elemType = rect.GetType().GetElementType() ?? typeof(double);
+            Array dst = Array.CreateInstance(elemType, new[] { len0, len1 }, new[] { lb0, lb1 });
+            for (int i = 0; i < len0; i++)
+            {
+                for (int j = 0; j < len1; j++)
+                {
+                    double val = transposed ? grid[j, i] : grid[i, j];
+                    dst.SetValue(elemType == typeof(object) ? (object)val : Convert.ChangeType(val, elemType), lb0 + i, lb1 + j);
+                }
+            }
+            return dst;
+        }
+
+        if (sample is Array jagged && jagged.Rank == 1 && jagged.Length > 0)
+        {
+            int lb0 = jagged.GetLowerBound(0);
+            if (jagged.GetValue(lb0) is not Array firstInner || firstInner.Rank != 1)
+                return null;
+
+            int len0 = jagged.Length;
+            int len1 = firstInner.Length;
+            bool transposed = (len0 == cols && len1 == rows && rows != cols);
+            if (!transposed && (len0 != rows || len1 != cols))
+                return null;
+
+            int lb1 = firstInner.GetLowerBound(0);
+            Type outerElemType = jagged.GetType().GetElementType() ?? typeof(object);
+            Type innerElemType = firstInner.GetType().GetElementType() ?? typeof(double);
+            Array dstOuter = Array.CreateInstance(outerElemType, new[] { len0 }, new[] { lb0 });
+            for (int i = 0; i < len0; i++)
+            {
+                Array dstInner = Array.CreateInstance(innerElemType, new[] { len1 }, new[] { lb1 });
+                for (int j = 0; j < len1; j++)
+                {
+                    double val = transposed ? grid[j, i] : grid[i, j];
+                    dstInner.SetValue(innerElemType == typeof(object) ? (object)val : Convert.ChangeType(val, innerElemType), lb1 + j);
+                }
+                dstOuter.SetValue(dstInner, lb0 + i);
+            }
+            return dstOuter;
+        }
+
+        return null;
+    }
+
+    private static object[] ToJaggedObjectArray2D(double[,] src)
+    {
+        int rows = src.GetLength(0);
+        int cols = src.GetLength(1);
+        object[] dst = new object[rows];
+        for (int r = 0; r < rows; r++)
+        {
+            double[] row = new double[cols];
+            for (int c = 0; c < cols; c++)
+                row[c] = src[r, c];
+            dst[r] = row;
+        }
+        return dst;
+    }
+
+    private static bool TrySetPhysValuesRange2D(object innerObj, double[,] grid, object? sample, List<string> errors)
+    {
+        dynamic innerDyn = innerObj;
+        try
+        {
+            int xSize = grid.GetLength(1);
+            int ySize = grid.GetLength(0);
+            try
+            {
+                xSize = Convert.ToInt32(innerDyn.GetXSize());
+                ySize = Convert.ToInt32(innerDyn.GetYSize());
+            }
+            catch { }
+
+            object? payload = sample != null ? TryBuildMatching2DArray(sample, grid) : null;
+            payload ??= ToObjectArray2D(Transpose(grid));
+            object? ret = innerDyn.SetDoublePhysValuesRange(0, 0, xSize - 1, ySize - 1, payload);
+            if (IsComCallSuccess(ret)) return true;
+            errors.Add($"SetDoublePhysValuesRange(0,0,{xSize - 1},{ySize - 1}) 返回 false");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"SetDoublePhysValuesRange: {ex.Message}");
+            return false;
+        }
+    }
+
     private static bool TrySetCellsIndividually(object innerObj, double[,] grid, List<string> errors)
     {
         dynamic innerDyn = innerObj;
@@ -1719,14 +1948,14 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         {
             int rows = grid.GetLength(0);
             int cols = grid.GetLength(1);
-            for (int r = 0; r < rows; r++)
+            for (int y = 0; y < rows; y++)
             {
-                for (int c = 0; c < cols; c++)
+                for (int x = 0; x < cols; x++)
                 {
-                    object? ret = innerDyn.SetDoublePhysValue(r, c, grid[r, c]);
+                    object? ret = innerDyn.SetDoublePhysValue(x, y, grid[y, x]);
                     if (!IsComCallSuccess(ret))
                     {
-                        errors.Add($"SetDoublePhysValue({r},{c}) 返回 false");
+                        errors.Add($"SetDoublePhysValue({x},{y}) 返回 false");
                         return false;
                     }
                 }
@@ -1735,7 +1964,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         catch (Exception ex)
         {
-            errors.Add($"SetDoublePhysValue(r,c,val): {ex.Message}");
+            errors.Add($"SetDoublePhysValue(x,y,val): {ex.Message}");
             return false;
         }
     }

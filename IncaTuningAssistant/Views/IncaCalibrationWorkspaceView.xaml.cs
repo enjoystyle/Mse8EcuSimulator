@@ -310,7 +310,17 @@ public partial class IncaCalibrationWorkspaceView : UserControl
     {
         if (e.EditAction == DataGridEditAction.Commit && DataContext is WorkstationViewModel vm)
         {
-            Dispatcher.BeginInvoke(new Action(() => vm.ApplyAutoFuelMapEdits()));
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    vm.ApplyAutoFuelMapEdits();
+                }
+                catch (Exception ex)
+                {
+                    vm.StatusMessage = $"⚠️ 自動標定表寫入失敗：{ex.Message}";
+                }
+            }));
         }
     }
 

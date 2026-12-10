@@ -58,4 +58,8 @@ public sealed class WorkspaceLayoutProfile
     public int LogFormatIndex { get; set; } = 0; // 0=MDF4, 1=MDF3
     public string LogFileNamePattern { get; set; } = "{Date}_{X}_{Y}";
     public string LogOutputDirectory { get; set; } = string.Empty;
+
+    // 6. MAP 表格字體與欄寬聯動縮放設定
+    public double MapGridFontSize { get; set; } = 12.0;
+    public double MapGridColumnWidth { get; set; } = 68.0;
 }

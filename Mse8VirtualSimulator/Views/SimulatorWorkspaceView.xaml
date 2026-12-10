@@ -271,6 +271,22 @@
                                 <Button Content="÷" ToolTip="選取範圍除以倍率" Click="OnBatchOpClick" Tag="/" Width="28" Margin="1,0" FontWeight="Bold"/>
                                 <Button Content="📋" ToolTip="複製選取區塊 (Ctrl+C)" Click="OnCopyCellsClick" Width="28" Margin="6,0,1,0"/>
                                 <Button Content="📥" ToolTip="貼上數值區塊 (Ctrl+V)" Click="OnPasteCellsClick" Width="28" Margin="1,0"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <Button Command="{Binding ZoomOutMapGridCommand}" ToolTip="縮小表格字體與欄寬 (A-)"
+                                            Padding="6,2" Margin="0,0,3,0" Background="#F1F5F9" BorderBrush="#CBD5E1">
+                                        <TextBlock FontWeight="Bold" Foreground="#334155">
+                                            <Run Text="A" FontSize="11"/><Run Text="-" FontSize="9" BaselineAlignment="Superscript"/>
+                                        </TextBlock>
+                                    </Button>
+                                    <Button Command="{Binding ZoomInMapGridCommand}" ToolTip="放大表格字體與欄寬 (A+)"
+                                            Padding="6,2" Margin="0,0,3,0" Background="#F1F5F9" BorderBrush="#CBD5E1">
+                                        <TextBlock FontWeight="Bold" Foreground="#0F172A">
+                                            <Run Text="A" FontSize="13"/><Run Text="+" FontSize="10" BaselineAlignment="Superscript"/>
+                                        </TextBlock>
+                                    </Button>
+                                    <Button Command="{Binding ResetMapGridZoomCommand}" Content="100%" ToolTip="重設為預設大小 (12pt)"
+                                            FontSize="10" Padding="5,2" Background="#F8FAFC" BorderBrush="#CBD5E1" Foreground="#64748B"/>
+                                </StackPanel>
                             </DockPanel>
                         </Border>
 
@@ -297,8 +313,9 @@
                                   EnableColumnVirtualization="True"
                                   VirtualizingPanel.IsVirtualizing="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling"
+                                  ColumnWidth="{Binding MapGridColumnWidth}"
                                   FontFamily="Consolas"
-                                  FontSize="11">
+                                  FontSize="{Binding MapGridFontSize}">
                             <DataGrid.CellStyle>
                                 <Style TargetType="DataGridCell">
                                     <Setter Property="Foreground" Value="#1E293B"/>

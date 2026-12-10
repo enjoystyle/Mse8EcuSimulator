@@ -90,6 +90,31 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _selectedScalarText = "0";
     [ObservableProperty] private string _selectedParameterRangeText = string.Empty;
     [ObservableProperty] private DataView? _selectedTableView;
+    [ObservableProperty] private double _mapGridFontSize = 12.0;
+    [ObservableProperty] private double _mapGridColumnWidth = 68.0;
+
+    [RelayCommand]
+    private void ZoomInMapGrid()
+    {
+        if (MapGridFontSize >= 20.0) return;
+        MapGridFontSize += 1.0;
+        MapGridColumnWidth = Math.Round(MapGridFontSize * 5.6);
+    }
+
+    [RelayCommand]
+    private void ZoomOutMapGrid()
+    {
+        if (MapGridFontSize <= 9.0) return;
+        MapGridFontSize -= 1.0;
+        MapGridColumnWidth = Math.Round(MapGridFontSize * 5.6);
+    }
+
+    [RelayCommand]
+    private void ResetMapGridZoom()
+    {
+        MapGridFontSize = 12.0;
+        MapGridColumnWidth = 68.0;
+    }
 
     public ObservableCollection<ParameterListItem> FilteredParameters { get; } = new();
 
@@ -479,7 +504,9 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             LogDurationSec = AutoFuelLogDurationSec,
             LogFormatIndex = AutoFuelLogFormatIndex,
             LogFileNamePattern = AutoFuelLogPattern,
-            LogOutputDirectory = AutoFuelLogFolder
+            LogOutputDirectory = AutoFuelLogFolder,
+            MapGridFontSize = MapGridFontSize,
+            MapGridColumnWidth = MapGridColumnWidth
         };
 
         foreach (var slot in KpiSlots)
@@ -614,6 +641,19 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 AutoFuelLogPattern = profile.LogFileNamePattern;
             if (!string.IsNullOrWhiteSpace(profile.LogOutputDirectory))
                 AutoFuelLogFolder = profile.LogOutputDirectory;
+
+            if (profile.MapGridFontSize > 0)
+            {
+                MapGridFontSize = Math.Clamp(profile.MapGridFontSize, 9.0, 20.0);
+                MapGridColumnWidth = profile.MapGridColumnWidth > 0
+                    ? profile.MapGridColumnWidth
+                    : Math.Round(MapGridFontSize * 5.6);
+            }
+            else
+            {
+                MapGridFontSize = 12.0;
+                MapGridColumnWidth = 68.0;
+            }
 
             AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
             RebuildAutoFuelMapView();

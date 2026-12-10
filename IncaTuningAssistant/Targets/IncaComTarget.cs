@@ -591,8 +591,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         object? activeExpObj = null;
         try
         {
-            // 1. 每 25 輪 (~2.5 秒) 確認一次前景 Experiment 是否被關閉，減少每輪跨行程 COM 開銷
-            if (++_validateTickCounter % 25 == 1 && _inca is not null)
+            // 1. 每輪先透過 Application.GetOpenedExperiment() 確認前景 Experiment 未關閉也未切換，避免後續誤觸已失效的 _experiment 造成卡死
+            if (_inca is not null)
             {
                 dynamic incaApp = _inca;
                 activeExpObj = incaApp.GetOpenedExperiment();
@@ -603,10 +603,24 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     ExperimentDetached?.Invoke(reason);
                     return false;
                 }
+
+                if (!string.IsNullOrWhiteSpace(_boundExperimentName))
+                {
+                    string? currentName = null;
+                    try { currentName = Convert.ToString(((dynamic)activeExpObj).GetName()); } catch { }
+                    if (!string.IsNullOrWhiteSpace(currentName) &&
+                        !string.Equals(currentName, _boundExperimentName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
+                        ForceDisconnectSilently();
+                        ExperimentDetached?.Invoke(reason);
+                        return false;
+                    }
+                }
             }
 
             // 2. 高速監控期間每 5 輪 (~0.5 秒) 探測一次 IsMeasurementRunning()，省下 80% 輪詢的額外跨行程 COM 往返
-            if (!IsMonitoring || !IsMeasuring || _measDataItemCache.Count == 0 || _validateTickCounter % 5 == 1)
+            if (!IsMonitoring || !IsMeasuring || _measDataItemCache.Count == 0 || ++_validateTickCounter % 5 == 1)
             {
                 dynamic boundExp = _experiment;
                 IsMeasuring = Convert.ToBoolean(boundExp.IsMeasurementRunning());
@@ -617,15 +631,13 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         catch (Exception ex)
         {
-            // 若 INCA 正在顯示模態對話框 (如 Memory Pages) 或短暫忙碌 (RPC_E_CALL_REJECTED / RETRYLATER)，本輪直接跳過不斷線不卡死
+            // 若 INCA 正在切換 Experiment 或顯示模態對話框 (RPC_E_CALL_REJECTED / RETRYLATER)，連續 2 次即安全斷開避免卡死
             int hr = ex.HResult;
-            if (hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A))
-                return false;
-
+            bool isBusyRetry = hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A);
             _consecutiveValidateFails++;
-            if (_consecutiveValidateFails >= 2)
+            if (!isBusyRetry || _consecutiveValidateFails >= 2)
             {
-                reason = $"INCA 端 Experiment 已關閉或中斷連線（0x{ex.HResult:X8}），已安全斷開。";
+                reason = $"INCA 端 Experiment 狀態變更或忙碌中（0x{ex.HResult:X8}），已自動安全斷開避免卡死。";
                 ForceDisconnectSilently();
                 ExperimentDetached?.Invoke(reason);
             }

@@ -31,6 +31,7 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        Helpers.ComMessageFilter.Register();
         for (int i = 0; i < e.Args.Length; i++)
         {
             if (string.Equals(e.Args[i], "--auto-diag", StringComparison.OrdinalIgnoreCase))

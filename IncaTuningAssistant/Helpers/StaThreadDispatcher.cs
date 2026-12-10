@@ -31,6 +31,7 @@ public sealed class StaThreadDispatcher : IDisposable
 
     private void RunLoop()
     {
+        ComMessageFilter.Register();
         foreach (Action work in _queue.GetConsumingEnumerable())
         {
             try { work(); } catch { }

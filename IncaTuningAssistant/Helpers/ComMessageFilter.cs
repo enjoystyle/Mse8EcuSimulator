@@ -19,6 +19,7 @@ public sealed class ComMessageFilter : IOleMessageFilter
         IOleMessageFilter? newFilter,
         out IOleMessageFilter? oldFilter);
 
+    [ThreadStatic]
     private static bool _registered;
 
     public static void Register()

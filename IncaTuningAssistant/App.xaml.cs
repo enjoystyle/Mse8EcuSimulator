@@ -7,6 +7,7 @@ namespace Mse8EcuSimulator;
 public partial class App : Application
 {
     public static int AutoDiagSeconds { get; private set; }
+    public static string? VerifyMapQuery { get; private set; }
 
     public App()
     {
@@ -38,6 +39,11 @@ public partial class App : Application
                 if (i + 1 < e.Args.Length && int.TryParse(e.Args[i + 1], out int parsed) && parsed > 0)
                     secs = parsed;
                 AutoDiagSeconds = secs;
+                break;
+            }
+            if (string.Equals(e.Args[i], "--verify-map", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
+            {
+                VerifyMapQuery = e.Args[i + 1];
                 break;
             }
         }

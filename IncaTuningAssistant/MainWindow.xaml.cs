@@ -31,6 +31,32 @@ public partial class MainWindow : Window
                 Application.Current?.Shutdown(0);
             }
         }
+        else if (!string.IsNullOrWhiteSpace(App.VerifyMapQuery))
+        {
+            try
+            {
+                await _vm.ConnectIncaExperimentCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(300);
+                // 模擬使用者：先載入第 1 筆 (add_mff_ast_amp)，再輸入搜尋關鍵字觸發 ListBox 清空 -> SelectedItem=null -> 再點選搜尋結果
+                _vm.ParameterSearchText = App.VerifyMapQuery;
+                await System.Threading.Tasks.Task.Delay(100);
+                if (_vm.FilteredParameters.Count > 0)
+                {
+                    _vm.SelectedParameterItem = _vm.FilteredParameters[0];
+                    await System.Threading.Tasks.Task.Delay(500);
+                }
+                Console.WriteLine($"[VerifyMap] Query='{App.VerifyMapQuery}'");
+                Console.WriteLine($"[VerifyMap] SelectedParameterName='{_vm.SelectedParameterName}'");
+                Console.WriteLine($"[VerifyMap] IsSelectedScalar={_vm.IsSelectedScalar}");
+                Console.WriteLine($"[VerifyMap] SelectedTableView={(_vm.SelectedTableView == null ? "NULL" : $"{_vm.SelectedTableView.Count} rows x {_vm.SelectedTableView.Table?.Columns.Count} cols")}");
+                Console.WriteLine($"[VerifyMap] StatusMessage='{_vm.StatusMessage}'");
+            }
+            finally
+            {
+                Close();
+                Application.Current?.Shutdown(0);
+            }
+        }
     }
 
     protected override void OnClosed(EventArgs e)

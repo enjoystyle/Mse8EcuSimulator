@@ -293,6 +293,10 @@
                                   PreviewKeyDown="OnParamDataGridPreviewKeyDown"
                                   SelectionUnit="Cell"
                                   SelectionMode="Extended"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
                                   FontFamily="Consolas"
                                   FontSize="11">
                             <DataGrid.CellStyle>

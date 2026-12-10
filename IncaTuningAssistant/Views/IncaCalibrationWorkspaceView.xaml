@@ -182,7 +182,7 @@
 
                         <ListBox Grid.Row="1"
                                  ItemsSource="{Binding FilteredParameters}"
-                                 SelectedItem="{Binding SelectedParameterItem}"
+                                 SelectedItem="{Binding SelectedParameterItem, Mode=TwoWay}"
                                  DisplayMemberPath="DisplayText"
                                  FontFamily="Consolas, Microsoft JhengHei"
                                  Margin="0,0,0,6"/>
@@ -566,10 +566,12 @@
                                   ClipboardCopyMode="ExcludeHeader"
                                   SelectionMode="Extended"
                                   SelectionUnit="Cell"
-                                  PreviewKeyDown="OnAutoFuelGridPreviewKeyDown"
-                                  CellEditEnding="OnAutoFuelCellEditEnding"
                                   EnableRowVirtualization="True"
                                   EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
+                                  PreviewKeyDown="OnAutoFuelGridPreviewKeyDown"
+                                  CellEditEnding="OnAutoFuelCellEditEnding"
                                   FontFamily="Consolas"
                                   FontSize="10.5">
                             <DataGrid.CellStyle>

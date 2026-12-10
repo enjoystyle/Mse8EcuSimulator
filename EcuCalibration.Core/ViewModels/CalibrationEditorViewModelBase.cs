@@ -35,6 +35,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     protected string _baseAppTitle = "ECU Calibration Suite";
     protected double? _savedOriginalO2TempThreshold;
     private int _autoTuneUiCounter;
+    private System.Threading.CancellationTokenSource? _paramLoadDebounceCts;
 
     private static readonly string CustomChannelsFilePath =
         Path.Combine(AppContext.BaseDirectory, "inca_watch_channels.json");
@@ -230,7 +231,38 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     partial void OnTargetAfrChanged(double value) => AutoTune.TargetAfr = value;
     partial void OnParameterSearchTextChanged(string value) => ApplyParameterFilter();
     partial void OnSelectedParameterItemChanged(ParameterListItem? value) => SelectedParameterName = value?.Name;
-    partial void OnSelectedParameterNameChanged(string? value) => LoadSelectedParameterToEditor(value);
+    partial void OnSelectedParameterNameChanged(string? value)
+    {
+        var prevCts = _paramLoadDebounceCts;
+        _paramLoadDebounceCts = null;
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch { }
+            try { prevCts.Dispose(); } catch { }
+        }
+
+        if (string.IsNullOrWhiteSpace(value))
+            return;
+
+        var cts = new System.Threading.CancellationTokenSource();
+        _paramLoadDebounceCts = cts;
+        _ = LoadSelectedParameterDebouncedAsync(value, cts.Token);
+    }
+
+    private async System.Threading.Tasks.Task LoadSelectedParameterDebouncedAsync(string name, System.Threading.CancellationToken token)
+    {
+        try
+        {
+            await System.Threading.Tasks.Task.Delay(120, token);
+            if (!token.IsCancellationRequested)
+                LoadSelectedParameterToEditor(name);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            StatusMessage = $"載入參數 {name} 失敗：{ex.Message}";
+        }
+    }
     partial void OnIsDaqRecordingChanged(bool value) => DaqRecorder.IsRecording = value;
 
     partial void OnSelectedWorkspaceTabIndexChanged(int value)
@@ -1517,6 +1549,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     protected void ApplyParameterFilter()
     {
+        string? prevName = SelectedParameterName;
         FilteredParameters.Clear();
         string q = ParameterSearchText.Trim();
 
@@ -1530,6 +1563,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 FilteredParameters.Add(item);
                 if (++count >= 300) break;
             }
+        }
+
+        if (!string.IsNullOrEmpty(prevName))
+        {
+            var match = FilteredParameters.FirstOrDefault(x =>
+                string.Equals(x.Name, prevName, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+                SelectedParameterItem = match;
         }
     }
 

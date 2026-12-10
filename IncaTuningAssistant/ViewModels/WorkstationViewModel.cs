@@ -47,7 +47,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     public bool IsIncaOnlineMode => true;
 
     private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description);
-    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "");
+    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "", string FullIncaName = "");
     private sealed class IncaMetadataCacheDto
     {
         public string ExperimentName { get; set; } = string.Empty;
@@ -260,9 +260,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 if (!string.IsNullOrWhiteSpace(cachedDto.DatasetInfo))
                     dsInfo = cachedDto.DatasetInfo;
                 var mappings = cachedDto.Measures.Select(m => (m.Name, m.FullIncaName)).ToList();
+                var calMappings = cachedDto.Calibrations
+                    .Select(c => (c.Name, string.IsNullOrWhiteSpace(c.FullIncaName) ? c.Name : c.FullIncaName))
+                    .ToList();
                 await _incaTarget.RunOnStaAsync(() =>
                 {
                     _incaTarget.RestoreCleanNameMappings(mappings);
+                    _incaTarget.RestoreCalNameMappings(calMappings);
                     return true;
                 });
             }
@@ -368,7 +372,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     EcuVariableChineseDictionary.SetProjectDynamicDescription(param.Name, resolved);
                     param.LongName = EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, resolved);
                     calParamsLive.Add(param);
-                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved));
+                    string calFullName = _incaTarget.GetCalibrationFullIncaName(param.Name);
+                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved, calFullName));
                 }
 
                 var calNameSet = new HashSet<string>(

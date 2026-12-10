@@ -37,6 +37,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     private DateTime _lastActiveLabelsRefreshUtc = DateTime.MinValue;
     private double _lastKnownRpm;
     private readonly Dictionary<string, string> _cleanNameToIncaFullName = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _calCleanNameToFullName = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _missingElements = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _inactiveElements = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _failCount = new(StringComparer.OrdinalIgnoreCase);
@@ -994,11 +995,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         object? valRaw = null;
         try
         {
-            try { elObj = exp.GetCalibrationElement(param.Name); } catch { }
-            if (elObj == null && !param.Name.Contains('\\'))
-            {
-                try { elObj = exp.GetCalibrationElement($"{param.Name}\\XCP:1"); } catch { }
-            }
+            elObj = TryResolveCalibrationElementCom(exp, param.Name);
             if (elObj is not { } validEl)
                 return false;
 
@@ -1016,68 +1013,76 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (xSize > 1 && ySize > 1)
             {
                 param.Kind = DcmBlockKind.Kennfeld;
+                double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+                double[] newY = ResolveMapAxisCoordinates(el, valObj, false, ySize, param.AxisY);
+
+                double[,] newMap;
                 try
                 {
-                    double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
-                    double[] newY = ResolveMapAxisCoordinates(el, valObj, false, ySize, param.AxisY);
-                    double[,] newMap = new double[ySize, xSize];
-
-                    for (int y = 0; y < ySize; y++)
-                        for (int x = 0; x < xSize; x++)
-                            newMap[y, x] = Convert.ToDouble(valObj.GetValueAt(x, y));
-
-                    param.AxisX = newX;
-                    param.AxisY = newY;
-                    param.Values2D = newMap;
-                    param.SizeX = xSize;
-                    param.SizeY = ySize;
+                    // 優先單次整塊讀取二維陣列（1 次 COM IPC 取代 256~480 次 GetValueAt）
+                    object raw = ExtractRawValue(valObj);
+                    newMap = ConvertTo2DArray(raw, TransposeMap2D);
+                    if (newMap.GetLength(0) == xSize && newMap.GetLength(1) == ySize && xSize != ySize)
+                        newMap = Transpose(newMap);
+                    if (newMap.GetLength(0) != ySize || newMap.GetLength(1) != xSize)
+                    {
+                        ySize = newMap.GetLength(0);
+                        xSize = newMap.GetLength(1);
+                        newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+                        newY = ResolveMapAxisCoordinates(el, valObj, false, ySize, param.AxisY);
+                    }
                 }
                 catch
                 {
-                    object raw = ExtractRawValue(valObj);
-                    double[,] newMap = ConvertTo2DArray(raw, TransposeMap2D);
-                    int rY = newMap.GetLength(0);
-                    int rX = newMap.GetLength(1);
-                    param.Values2D = newMap;
-                    param.SizeY = rY;
-                    param.SizeX = rX;
-                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, rX, param.AxisX);
-                    param.AxisY = ResolveMapAxisCoordinates(el, valObj, false, rY, param.AxisY);
+                    newMap = new double[ySize, xSize];
+                    for (int y = 0; y < ySize; y++)
+                        for (int x = 0; x < xSize; x++)
+                            newMap[y, x] = Convert.ToDouble(valObj.GetValueAt(x, y));
                 }
+
+                param.AxisX = newX;
+                param.AxisY = newY;
+                param.Values2D = newMap;
+                param.SizeX = xSize;
+                param.SizeY = ySize;
                 info = $"MAP [{param.SizeY}×{param.SizeX}]";
                 return true;
             }
             else if (xSize > 1)
             {
                 param.Kind = DcmBlockKind.Kennlinie;
+                double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+
+                double[] newVal;
                 try
                 {
-                    double[] newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
-                    double[] newVal = new double[xSize];
-                    for (int x = 0; x < xSize; x++)
-                        newVal[x] = Convert.ToDouble(valObj.GetValueAt(x));
-
-                    param.AxisX = newX;
-                    param.Values1D = newVal;
-                    param.SizeX = xSize;
-                    param.SizeY = 0;
+                    // 優先單次整塊讀取 1D 曲線（1 次 COM IPC 取代逐點 GetValueAt）
+                    object raw = ExtractRawValue(valObj);
+                    newVal = ConvertTo1DArray(raw);
+                    if (newVal.Length != xSize)
+                    {
+                        xSize = newVal.Length;
+                        newX = ResolveMapAxisCoordinates(el, valObj, true, xSize, param.AxisX);
+                    }
                 }
                 catch
                 {
-                    object raw = ExtractRawValue(valObj);
-                    double[] newVal = ConvertTo1DArray(raw);
-                    param.Values1D = newVal;
-                    param.SizeX = newVal.Length;
-                    param.SizeY = 0;
-                    param.AxisX = ResolveMapAxisCoordinates(el, valObj, true, newVal.Length, param.AxisX);
+                    newVal = new double[xSize];
+                    for (int x = 0; x < xSize; x++)
+                        newVal[x] = Convert.ToDouble(valObj.GetValueAt(x));
                 }
+
+                param.AxisX = newX;
+                param.Values1D = newVal;
+                param.SizeX = xSize;
+                param.SizeY = 0;
                 info = $"Curve [{param.SizeX}]";
                 return true;
             }
             else
             {
                 object raw = ExtractRawValue(valObj);
-                bool is2DJagged = raw is Array ja && ja.Rank == 1 && ja.Length > 0 && ja.GetValue(0) is Array;
+                bool is2DJagged = raw is Array ja && ja.Rank == 1 && ja.Length > 0 && ja.GetValue(ja.GetLowerBound(0)) is Array;
                 if ((raw is Array rawArr && rawArr.Rank == 2) || is2DJagged)
                 {
                     param.Kind = DcmBlockKind.Kennfeld;
@@ -1247,6 +1252,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         Action<int, int>? onProgress = null)
     {
         var result = new List<(CalibrationParameter Param, string Comment)>(4096);
+        _calCleanNameToFullName.Clear();
         var (_, dsInfo) = GetCurrentDatasetInfo();
         datasetInfo = dsInfo;
         if (!IsConnected || _experiment is not { } exp) return result;
@@ -1275,6 +1281,14 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
                         int slashIdx = fullName.IndexOf('\\');
                         string cleanName = slashIdx > 0 ? fullName[..slashIdx].Trim() : fullName.Trim();
+
+                        if (!_calCleanNameToFullName.ContainsKey(cleanName) ||
+                            fullName.Contains("XCP", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _calCleanNameToFullName[cleanName] = fullName;
+                        }
+                        _calCleanNameToFullName[fullName] = fullName;
+
                         if (!seen.Add(cleanName)) continue;
 
                         string comment = TryReadElementComment(el);
@@ -1565,8 +1579,13 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         catch
         {
-            // 若本身已是底層 Value 物件則直接取物理值
-            return calObj.GetDoublePhysValue();
+            // 若本身已是底層 Value 物件則依序嘗試各種物理型別取回值
+            try { return calObj.GetDoublePhysValue(); } catch { }
+            try { return calObj.GetDoublePhysValues(); } catch { }
+            try { return calObj.GetFloatPhysValue(); } catch { }
+            try { return calObj.GetLongPhysValue(); } catch { }
+            try { return calObj.GetIntegerPhysValue(); } catch { }
+            return calObj.GetImplValue();
         }
 
         // 若已直接回傳 double / double[] / double[,] / object[,]
@@ -1581,6 +1600,10 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             {
                 try { return innerDyn.GetDoublePhysValue(); } catch { }
                 try { return innerDyn.GetDoublePhysValues(); } catch { }
+                try { return innerDyn.GetFloatPhysValue(); } catch { }
+                try { return innerDyn.GetLongPhysValue(); } catch { }
+                try { return innerDyn.GetIntegerPhysValue(); } catch { }
+                try { return innerDyn.GetImplValue(); } catch { }
                 throw new InvalidOperationException(
                     $"無法從內層 COM 物件讀取數值。\n[inner 方法]: {DumpComMethods(inner)}");
             }
@@ -2719,12 +2742,82 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     // =========================================================================
     // 內部輔助與 COM 資源管理
     // =========================================================================
+    /// <summary>由本機快取還原「純標定參數名稱 -> INCA 完整名稱 (含精確大小寫與裝置路徑)」對照表。</summary>
+    public void RestoreCalNameMappings(IEnumerable<(string Name, string FullIncaName)> mappings)
+    {
+        _calCleanNameToFullName.Clear();
+        foreach (var (name, fullName) in mappings)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            string effectiveFull = string.IsNullOrWhiteSpace(fullName) ? name : fullName;
+            if (!_calCleanNameToFullName.ContainsKey(name) ||
+                effectiveFull.Contains("XCP", StringComparison.OrdinalIgnoreCase))
+            {
+                _calCleanNameToFullName[name] = effectiveFull;
+            }
+            _calCleanNameToFullName[effectiveFull] = effectiveFull;
+        }
+    }
+
+    public string GetCalibrationFullIncaName(string cleanName)
+        => _calCleanNameToFullName.TryGetValue(cleanName, out string? full) ? full : cleanName;
+
+    private object? TryResolveCalibrationElementCom(dynamic exp, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        string key = name.Trim();
+        object? elObj = null;
+
+        try { elObj = exp.GetCalibrationElement(key); } catch { }
+        if (elObj == null && _calCleanNameToFullName.TryGetValue(key, out string? mappedCal) &&
+            !string.Equals(mappedCal, key, StringComparison.Ordinal))
+        {
+            try { elObj = exp.GetCalibrationElement(mappedCal); } catch { }
+        }
+        if (elObj == null && !key.Contains('\\'))
+        {
+            try { elObj = exp.GetCalibrationElement($"{key}\\XCP:1"); } catch { }
+        }
+        if (elObj == null)
+        {
+            // INCA 官方不分大小寫查詢 API（解決 DCM 大寫名如 IP_MAF_MAP_AMP_INSYBK[0] 對不到小寫 A2L 的問題）
+            string bare = key.Contains('\\') ? key[..key.IndexOf('\\')].Trim() : key;
+            try
+            {
+                object? ciObj = exp.GetExperimentElementForCaseInsensitiveLabel(bare);
+                if (ciObj != null)
+                {
+                    bool isCal = false;
+                    try { isCal = Convert.ToBoolean(((dynamic)ciObj).IsCalibrationElement()); } catch { }
+                    if (isCal)
+                    {
+                        elObj = ciObj;
+                        try
+                        {
+                            string realName = Convert.ToString(((dynamic)ciObj).GetName()) ?? bare;
+                            if (!string.IsNullOrWhiteSpace(realName))
+                                _calCleanNameToFullName[key] = realName;
+                        }
+                        catch { }
+                    }
+                    else
+                    {
+                        SafeReleaseCom(ciObj);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return elObj;
+    }
+
     private dynamic GetCalibrationElement(string name)
     {
         if (_calElementCache.TryGetValue(name, out dynamic? cached) && cached is { } hit)
             return hit;
 
-        object? elem = _experiment!.GetCalibrationElement(name);
+        object? elem = TryResolveCalibrationElementCom(_experiment!, name);
         if (elem == null)
             throw new KeyNotFoundException($"在目前 INCA Experiment 中找不到標定參數：{name}");
 
@@ -2789,6 +2882,27 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 for (int c = 0; c < d1; c++)
                 {
                     object? rawCell = arr.GetValue(lb0 + r, lb1 + c);
+                    double v = rawCell != null ? Convert.ToDouble(rawCell) : 0.0;
+                    if (transpose) res[c, r] = v;
+                    else res[r, c] = v;
+                }
+            }
+            return res;
+        }
+        if (raw is Array jagged && jagged.Rank == 1 && jagged.Length > 0 && jagged.GetValue(jagged.GetLowerBound(0)) is Array firstRow)
+        {
+            int d0 = jagged.Length;
+            int d1 = firstRow.Length;
+            int lb0 = jagged.GetLowerBound(0);
+            double[,] res = transpose ? new double[d1, d0] : new double[d0, d1];
+            for (int r = 0; r < d0; r++)
+            {
+                if (jagged.GetValue(lb0 + r) is not Array rowArr) continue;
+                int lb1 = rowArr.GetLowerBound(0);
+                int cols = Math.Min(d1, rowArr.Length);
+                for (int c = 0; c < cols; c++)
+                {
+                    object? rawCell = rowArr.GetValue(lb1 + c);
                     double v = rawCell != null ? Convert.ToDouble(rawCell) : 0.0;
                     if (transpose) res[c, r] = v;
                     else res[r, c] = v;

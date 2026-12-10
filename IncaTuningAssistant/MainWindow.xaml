@@ -11,61 +11,74 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- INCA 實車標定工作站工具列 -->
-        <Border Grid.Row="0" Background="#1E293B" Padding="8,6">
+        <!-- 第一排：操作按鈕區 -->
+        <Border Grid.Row="0" Background="#1E293B" Padding="8,5">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- 檔案與配置組 -->
+                <Button Content="📂 載入.DCM" Command="{Binding LoadDcmCommand}" Padding="8,4" Margin="0,0,4,0"/>
+                <Button Content="💾 匯出.DCM" Command="{Binding ExportDcmCommand}" Padding="8,4" Margin="0,0,4,0"/>
+                <Button Content="⚙ 儲存配置" Command="{Binding SaveWorkspaceProfileCommand}" ToolTip="儲存目前 8×3 卡片、警示上下限、示波器Y軸與自動標定參數配置" Padding="8,4" Margin="0,0,4,0" Background="#FEF3C7"/>
+                <Button Content="📑 讀取配置" Command="{Binding LoadWorkspaceProfileCommand}" ToolTip="讀取不同調校場景的畫面配置檔 (.json)" Padding="8,4" Margin="0,0,12,0" Background="#FEF3C7"/>
+
+                <!-- 本機同步與通訊組 -->
+                <Button Content="🔌 連線 INCA"
+                        Command="{Binding ConnectIncaExperimentCommand}"
+                        ToolTip="連結目前 INCA Experiment 並同步參數清單（優先讀取版本快取）"
+                        Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                <Button Content="🔄 重新整理"
+                        Command="{Binding RefreshIncaMetadataCacheCommand}"
+                        ToolTip="強制重新同步 INCA Experiment 參數並更新版本快取"
+                        Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
+                <Button Content="▶ 啟動"
+                        Command="{Binding StartMonitorOnlyCommand}"
+                        ToolTip="啟動本程式與 INCA 的 100ms 即時輪詢通訊"
+                        Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
+                <Button Content="⏹ 結束"
+                        Command="{Binding StopMonitorSafelyCommand}"
+                        ToolTip="中斷本程式與 INCA 的通訊輪詢，不控制 INCA"
+                        Padding="8,4" Margin="0,0,12,0" Background="#FEE2E2" FontWeight="Bold"/>
+
+                <!-- INCA 直接控制組 -->
+                <Button Content="⚡ ECU連線 (F3)"
+                        Command="{Binding InitializeIncaHardwareCommand}"
+                        ToolTip="呼叫 INCA InitializeHardware() 與實體 ECU 建立硬體連線"
+                        Padding="8,4" Margin="0,0,4,0" Background="#FEF9C3" FontWeight="Bold"/>
+                <Button Content="▶ 啟動量測 (F11)"
+                        Command="{Binding StartIncaHardwareMeasureCommand}"
+                        ToolTip="呼叫 INCA StartMeasurement() 啟動量測並自動啟動本機輪詢"
+                        Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
+                <Button Content="⏸ 停止量測 (F9)"
+                        Command="{Binding StopIncaHardwareMeasureCommand}"
+                        ToolTip="呼叫 INCA StopMeasurement() 控制 INCA 停止量測 (F11 → F9)"
+                        Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
+                <Button Content="🔴 錄製 (F12)"
+                        Command="{Binding StartIncaRecordCommand}"
+                        ToolTip="呼叫 INCA StartRecording() 啟動錄製並開始計時"
+                        Padding="8,4" Margin="0,0,4,0" Background="#FCE7F3" FontWeight="Bold"/>
+                <Button Content="💾 停錄存檔"
+                        Command="{Binding StopAndSaveIncaRecordCommand}"
+                        ToolTip="選擇存檔路徑後呼叫 StopRecording(file) 存檔，並維持 F11 量測狀態"
+                        Padding="8,4" Margin="0,0,8,0" Background="#DBEAFE" FontWeight="Bold"/>
+                <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="7,4" ToolTip="中斷與 INCA Experiment 的綁定"/>
+            </WrapPanel>
+        </Border>
+
+        <!-- 第二排：INCA 狀態監控列（仿 INCA 視窗） -->
+        <Border Grid.Row="1" Background="#0F172A" BorderBrush="#334155" BorderThickness="0,1,0,0" Padding="8,4">
             <DockPanel>
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
-                    <Button Content="📂 載入 .DCM" Command="{Binding LoadDcmCommand}" Padding="8,4" Margin="0,0,4,0"/>
-                    <Button Content="💾 匯出 .DCM" Command="{Binding ExportDcmCommand}" Padding="8,4" Margin="0,0,8,0"/>
-                    <Button Content="⚙ 存配置" Command="{Binding SaveWorkspaceProfileCommand}" ToolTip="儲存目前 8×3 卡片、警示上下限、示波器Y軸與自動標定參數配置" Padding="8,4" Margin="0,0,4,0" Background="#FEF3C7"/>
-                    <Button Content="📑 讀配置" Command="{Binding LoadWorkspaceProfileCommand}" ToolTip="讀取不同調校場景的畫面配置檔 (.json)" Padding="8,4" Margin="0,0,12,0" Background="#FEF3C7"/>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                    <TextBlock Text="專案檔：" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding LoadedFileName}" Foreground="#E2E8F0" FontWeight="Bold" FontSize="11.5" VerticalAlignment="Center" Margin="2,0,12,0"/>
 
-                    <Button Content="🔌 連線 INCA"
-                            Command="{Binding ConnectIncaExperimentCommand}"
-                            ToolTip="連線至目前開啟的 INCA Experiment 並綁定即時資料（自動使用本機專案快取秒連）"
-                            Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
-                    <Button Content="🔄 重整清單"
-                            Command="{Binding RefreshIncaMetadataCacheCommand}"
-                            ToolTip="忽略本機快取，強制從 INCA 重新讀取最新量測變數與標定清單"
-                            Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
-                    <Button Content="⚡ 連線ECU"
-                            Command="{Binding InitializeIncaHardwareCommand}"
-                            ToolTip="通知 INCA 初始化硬體並連線至實體 ECU (Hardware Init)"
-                            Padding="8,4" Margin="0,0,6,0" Background="#FEF9C3" FontWeight="Bold"/>
-                    <Button Content="▶ 啟動"
-                            Command="{Binding StartMonitorOnlyCommand}"
-                            ToolTip="僅啟動本程式接收 INCA 數據傳輸，不干涉 INCA 既有的量測或錄製狀態"
-                            Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
-                    <Button Content="⏺ 量測"
-                            Command="{Binding StartIncaHardwareMeasureCommand}"
-                            ToolTip="若 INCA 尚未啟動量測，通知 INCA 開始硬體量測並同步接收數據"
-                            Padding="8,4" Margin="0,0,4,0" Background="#FEF3C7" FontWeight="Bold"/>
-                    <Button Content="⏹ 結束"
-                            Command="{Binding StopMonitorSafelyCommand}"
-                            ToolTip="僅停止本程式監控與自動調整，絕不會停止 INCA 正在進行的量測或錄檔"
-                            Padding="8,4" Margin="0,0,4,0" Background="#FEE2E2" FontWeight="Bold"/>
-                    <Button Content="🔴 錄製"
-                            Command="{Binding StartIncaRecordCommand}"
-                            ToolTip="觸發 INCA 開始錄製數據 (F12 紅點錄影)"
-                            Padding="8,4" Margin="0,0,4,0" Background="#FCE7F3" FontWeight="Bold"/>
-                    <Button Content="💾 停錄存檔"
-                            Command="{Binding StopAndSaveIncaRecordCommand}"
-                            ToolTip="停止 INCA 錄製並直接匯出為 MDF4 (*.mf4) 或 MDF3 (*.dat)"
-                            Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
-                    <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="8,4"/>
-                </StackPanel>
-
-                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-                    <TextBlock Text="專案檔：" Foreground="#94A3B8" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding LoadedFileName}" Foreground="#E2E8F0" FontWeight="Bold" VerticalAlignment="Center" Margin="4,0,10,0"/>
                     <Border Background="{Binding IncaPageBg}"
-                            CornerRadius="4" Padding="8,3" Margin="0,0,6,0"
+                            CornerRadius="4" Padding="8,2" Margin="0,0,8,0"
                             VerticalAlignment="Center" Cursor="Hand"
-                            ToolTip="即時顯示 INCA Memory Page (WP/RP)；點擊可直接在 Working Page 與 Reference Page 間切換">
+                            ToolTip="顯示 INCA 目前作用中頁面 (WP 綠底 / RP 藍底) 與 Dataset 名稱；點擊可切換 WP ⇄ RP">
                         <Border.InputBindings>
                             <MouseBinding MouseAction="LeftClick" Command="{Binding ToggleIncaMemoryPageCommand}"/>
                         </Border.InputBindings>
@@ -73,27 +86,34 @@
                                    Foreground="{Binding IncaPageFg}"
                                    FontWeight="Bold" FontSize="11.5"/>
                     </Border>
-                    <Border Background="{Binding IncaRunStateBg}"
-                            CornerRadius="4" Padding="8,3" Margin="0,0,10,0"
-                            VerticalAlignment="Center" Cursor="Hand"
-                            ToolTip="即時顯示 INCA 硬體與 F11 START 狀態；點擊可直接觸發 INCA 按下 F11 START">
-                        <Border.InputBindings>
-                            <MouseBinding MouseAction="LeftClick" Command="{Binding StartIncaHardwareMeasureCommand}"/>
-                        </Border.InputBindings>
-                        <TextBlock Text="{Binding IncaRunStateBadge}"
-                                   Foreground="{Binding IncaRunStateFg}"
-                                   FontWeight="Bold" FontSize="11.5"/>
+                </StackPanel>
+
+                <!-- 右側 4 顆即時同步燈號 -->
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                    <Border Background="{Binding LampF3Bg}" CornerRadius="4" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding LampF3Text}" Foreground="{Binding LampF3Fg}" FontWeight="Bold" FontSize="11.5"/>
                     </Border>
-                    <TextBlock Text="{Binding ActiveModeBadge}" Foreground="#93C5FD" FontWeight="Bold" VerticalAlignment="Center"/>
+                    <Border Background="{Binding LampF9Bg}" CornerRadius="4" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding LampF9Text}" Foreground="{Binding LampF9Fg}" FontWeight="Bold" FontSize="11.5"/>
+                    </Border>
+                    <Border Background="{Binding LampF11Bg}" CornerRadius="4" Padding="8,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding LampF11Text}" Foreground="{Binding LampF11Fg}" FontWeight="Bold" FontSize="11.5"/>
+                    </Border>
+                    <Border Background="{Binding LampF12Bg}" CornerRadius="4" Padding="8,2" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding LampF12Text}" Foreground="{Binding LampF12Fg}" FontWeight="Bold" FontSize="11.5"/>
+                            <TextBlock Text="{Binding IncaRecordElapsedText}" Foreground="{Binding LampF12Fg}" FontFamily="Consolas" FontWeight="Bold" FontSize="11.5" Margin="6,0,0,0"/>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </DockPanel>
         </Border>
 
         <!-- 純淨 INCA 實車標定工作站 -->
-        <views:IncaCalibrationWorkspaceView Grid.Row="1"/>
+        <views:IncaCalibrationWorkspaceView Grid.Row="2"/>
 
         <!-- 底部狀態列 -->
-        <StatusBar Grid.Row="2" Background="#E9EDF2" Padding="6,2">
+        <StatusBar Grid.Row="3" Background="#E9EDF2" Padding="6,2">
             <StatusBarItem>
                 <TextBlock Text="{Binding StatusMessage}" FontWeight="SemiBold"/>
             </StatusBarItem>

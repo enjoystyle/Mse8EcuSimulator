@@ -269,10 +269,24 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         if (!IsConnected || _experiment is not { } exp)
             return (false, false, false, "INCA 未連線");
 
-        // 若目前正在高速監控且已成功快取量測元件，直接沿用 ValidateBoundExperiment 的 IsMeasuring 並略過 GetRecorder/GetAllDevices 跨行程列舉
+        // 若目前正在高速監控且已成功快取量測元件，直接沿用 ValidateBoundExperiment 的 IsMeasuring 並僅補查 IsRecording()
         if (IsMonitoring && _measElementCache.Count > 0)
         {
-            return (true, IsMeasuring, false, "XCP-1 已連線");
+            bool recNow = false;
+            try { recNow = Convert.ToBoolean(exp.IsRecording()); }
+            catch
+            {
+                dynamic? recFast = null;
+                try
+                {
+                    recFast = exp.GetRecorder();
+                    if (recFast != null) recNow = Convert.ToBoolean(recFast.IsRecording());
+                }
+                catch { }
+                finally { SafeReleaseCom(recFast); }
+            }
+            IsIncaRecording = recNow;
+            return (true, IsMeasuring, recNow, "XCP-1 已連線");
         }
 
         bool ecuConnected = false;
@@ -281,15 +295,20 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         string ecuDetail = "ECU 未連線";
 
         try { isMeasuring = Convert.ToBoolean(exp.IsMeasurementRunning()); } catch { }
-        dynamic? recorder = null;
-        try
+        try { isRecording = Convert.ToBoolean(exp.IsRecording()); } catch { }
+        if (!isRecording)
         {
-            recorder = exp.GetRecorder();
-            if (recorder != null)
-                isRecording = Convert.ToBoolean(recorder.IsRecording());
+            dynamic? recorder = null;
+            try
+            {
+                recorder = exp.GetRecorder();
+                if (recorder != null)
+                    isRecording = Convert.ToBoolean(recorder.IsRecording());
+            }
+            catch { }
+            finally { SafeReleaseCom(recorder); }
         }
-        catch { }
-        finally { SafeReleaseCom(recorder); }
+        IsIncaRecording = isRecording;
 
         if (IsMonitoring && isMeasuring && _measElementCache.Count > 0)
         {
@@ -2260,6 +2279,48 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
     }
 
+    /// <summary>停止 INCA 量測 (等同按下 INCA F9)，保留 ECU 硬體連線。</summary>
+    public bool TryStopIncaHardwareMeasure(out string message)
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryStopIncaHardwareMeasure(out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        try
+        {
+            try { exp.StopMeasurement(); }
+            catch
+            {
+                exp.StopVisualization();
+            }
+
+            IsMonitoring = false;
+            IsMeasuring = false;
+            IsIncaRecording = false;
+            message = "已通知 INCA 停止量測 (F9)，ECU 維持連線待機。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            message = $"停止 INCA 量測失敗：{ex.Message}";
+            return false;
+        }
+    }
+
     /// <summary>1. 啟動 INCA 錄製 (等同按下 INCA 紅色圓點 F12；若尚未播放會自動先啟動播放)。</summary>
     public bool TryStartIncaRecording(out string message)
     {
@@ -2416,6 +2477,85 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
             IsIncaRecording = false;
             message = $"💾 已停止錄製並存檔：{savedPath}";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            IsIncaRecording = false;
+            message = $"停止並儲存 INCA 錄檔失敗：{ex.Message}";
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(recObj);
+        }
+    }
+
+    /// <summary>2b. 僅停止 INCA 錄製並直接匯出至指定檔案路徑（絕對不呼叫 StopMeasurement，維持 F11 量測狀態）。</summary>
+    public bool TryStopAndSaveIncaRecordingToFile(string fullFilePath, out string message)
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = TryStopAndSaveIncaRecordingToFile(fullFilePath, out string m);
+                return (ok, m);
+            });
+            message = r.m;
+            return r.ok;
+        }
+
+        message = string.Empty;
+        if (!IsConnected || _experiment is not { } exp)
+        {
+            message = "尚未連線至 INCA Experiment。";
+            return false;
+        }
+
+        object? recObj = null;
+        try
+        {
+            string? dir = Path.GetDirectoryName(fullFilePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            string formatTag = fullFilePath.EndsWith(".dat", StringComparison.OrdinalIgnoreCase) ? "MDF3" : "MDF4";
+
+            try
+            {
+                exp.StopRecording(fullFilePath);
+            }
+            catch
+            {
+                try
+                {
+                    exp.StopRecording(fullFilePath, formatTag);
+                }
+                catch
+                {
+                    try
+                    {
+                        exp.StopRecording();
+                        exp.SaveRecording(fullFilePath, formatTag);
+                    }
+                    catch
+                    {
+                        recObj = exp.GetRecorder();
+                        if (recObj is not { } recRaw)
+                        {
+                            message = "無法取得 INCA Recorder 物件，且 Experiment.StopRecording 失敗。";
+                            return false;
+                        }
+                        dynamic recorder = recRaw;
+                        recorder.StopRecording();
+                        recorder.SaveRecording(fullFilePath, formatTag);
+                    }
+                }
+            }
+
+            IsIncaRecording = false;
+            try { IsMeasuring = Convert.ToBoolean(exp.IsMeasurementRunning()); } catch { }
+            message = $"💾 已停錄存檔：{fullFilePath}（INCA 維持 F11 量測狀態）";
             return true;
         }
         catch (Exception ex)

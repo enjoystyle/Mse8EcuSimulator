@@ -45,9 +45,29 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     [ObservableProperty] private string _incaRunStateFg = "#991B1B";
 
     [ObservableProperty] private bool _isIncaWorkingPage = true;
+    [ObservableProperty] private string _incaDatasetName = "--";
     [ObservableProperty] private string _incaPageBadge = "Page: --";
     [ObservableProperty] private string _incaPageBg = "#E2E8F0";
-    [ObservableProperty] private string _incaPageFg = "#475569";
+    [ObservableProperty] private string _incaPageFg = "#64748B";
+
+    [ObservableProperty] private string _lampF3Text = "F3 ECU連線";
+    [ObservableProperty] private string _lampF3Bg = "#E2E8F0";
+    [ObservableProperty] private string _lampF3Fg = "#64748B";
+
+    [ObservableProperty] private string _lampF9Text = "F9 停止量測";
+    [ObservableProperty] private string _lampF9Bg = "#E2E8F0";
+    [ObservableProperty] private string _lampF9Fg = "#64748B";
+
+    [ObservableProperty] private string _lampF11Text = "F11 量測中";
+    [ObservableProperty] private string _lampF11Bg = "#E2E8F0";
+    [ObservableProperty] private string _lampF11Fg = "#64748B";
+
+    [ObservableProperty] private string _lampF12Text = "F12 錄製中";
+    [ObservableProperty] private string _lampF12Bg = "#E2E8F0";
+    [ObservableProperty] private string _lampF12Fg = "#64748B";
+
+    [ObservableProperty] private string _incaRecordElapsedText = string.Empty;
+    private DateTime? _incaRecordStartUtc;
 
     public bool IsIncaOnlineMode => true;
 
@@ -81,7 +101,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
                 IncaRunStateBg = "#FEE2E2";
                 IncaRunStateFg = "#991B1B";
+                IncaDatasetName = "--";
+                _incaRecordStartUtc = null;
+                IncaRecordElapsedText = string.Empty;
                 UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
+                ResetAllStatusLamps();
             });
         };
 
@@ -529,6 +553,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             ActiveModeBadge = string.IsNullOrEmpty(dsInfoFinal)
                 ? $"INCA Online ({_incaTarget.ExperimentName})"
                 : $"INCA Online ({dsInfoFinal})";
+            IncaDatasetName = string.IsNullOrWhiteSpace(dsInfoFinal) ? _incaTarget.ExperimentName : dsInfoFinal;
 
             _incaStopwatch.Restart();
             RaiseChartCleared();
@@ -573,11 +598,34 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         _incaTarget.Disconnect();
         IsIncaConnected = false;
         IsIncaRecordingActive = false;
+        _incaRecordStartUtc = null;
+        IncaRecordElapsedText = string.Empty;
+        IncaDatasetName = "--";
         IncaMeasureStatusText = "INCA 量測狀態：未啟動";
         ActiveModeBadge = "INCA 工作站 (離線編輯)";
         RefreshIncaHardwareAndRunState();
         UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
+        ResetAllStatusLamps();
         StatusMessage = "已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）";
+    }
+
+    private void ResetAllStatusLamps()
+    {
+        LampF3Text = "F3 ECU連線";
+        LampF3Bg = "#E2E8F0";
+        LampF3Fg = "#64748B";
+
+        LampF9Text = "F9 停止量測";
+        LampF9Bg = "#E2E8F0";
+        LampF9Fg = "#64748B";
+
+        LampF11Text = "F11 量測中";
+        LampF11Bg = "#E2E8F0";
+        LampF11Fg = "#64748B";
+
+        LampF12Text = "F12 錄製中";
+        LampF12Bg = "#E2E8F0";
+        LampF12Fg = "#64748B";
     }
 
     private void UpdateMemoryPageBadge(bool connected, bool isWorkingPage)
@@ -587,24 +635,28 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             IsIncaWorkingPage = true;
             IncaPageBadge = "Page: --";
             IncaPageBg = "#E2E8F0";
-            IncaPageFg = "#475569";
+            IncaPageFg = "#64748B";
             CanEditCalibration = true;
             return;
         }
 
         IsIncaWorkingPage = isWorkingPage;
         CanEditCalibration = isWorkingPage;
+        string dsSuffix = string.IsNullOrWhiteSpace(IncaDatasetName) || IncaDatasetName == "--"
+            ? string.Empty
+            : $" | {IncaDatasetName}";
+
         if (isWorkingPage)
         {
-            IncaPageBadge = "WP (可寫入)";
+            IncaPageBadge = $"WP 工作頁{dsSuffix}";
             IncaPageBg = "#DCFCE7";
             IncaPageFg = "#166534";
         }
         else
         {
-            IncaPageBadge = "🔒 RP (唯讀)";
-            IncaPageBg = "#FEE2E2";
-            IncaPageFg = "#991B1B";
+            IncaPageBadge = $"🔒 RP 參考頁{dsSuffix}";
+            IncaPageBg = "#DBEAFE";
+            IncaPageFg = "#1D4ED8";
         }
     }
 
@@ -613,12 +665,14 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (!_incaTarget.IsConnected)
         {
-            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            StatusMessage = "請先點擊「連線 INCA」連線至 Experiment。";
             return;
         }
 
         bool targetWp = !IsIncaWorkingPage;
-        IncaPageBadge = targetWp ? "切換 WP..." : "切換 RP...";
+        IncaPageBadge = "切換中...";
+        IncaPageBg = "#FEF3C7";
+        IncaPageFg = "#B45309";
         var res = await _incaTarget.RunOnStaAsync(() =>
         {
             bool ok = _incaTarget.TrySwitchMemoryPage(targetWp, out string msg);
@@ -637,6 +691,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             IncaRunStateBadge = "INCA: 未連線";
             IncaRunStateBg = "#FEE2E2";
             IncaRunStateFg = "#991B1B";
+            ResetAllStatusLamps();
             return;
         }
 
@@ -648,6 +703,64 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         var (ecuOk, isStart, isRec, summary) = status;
         IncaMeasureStatusText = summary;
         string ecuText = ecuOk ? "ECU已連" : "ECU未連";
+
+        // 1. F3 ECU連線燈號
+        LampF3Text = "F3 ECU連線";
+        if (ecuOk)
+        {
+            LampF3Bg = "#DCFCE7";
+            LampF3Fg = "#166534";
+        }
+        else
+        {
+            LampF3Bg = "#E2E8F0";
+            LampF3Fg = "#64748B";
+        }
+
+        // 2. F9 停止量測燈號（已連線 ECU 且目前未在量測時亮起）
+        LampF9Text = "F9 停止量測";
+        if (ecuOk && !isStart)
+        {
+            LampF9Bg = "#DCFCE7";
+            LampF9Fg = "#166534";
+        }
+        else
+        {
+            LampF9Bg = "#E2E8F0";
+            LampF9Fg = "#64748B";
+        }
+
+        // 3. F11 量測中燈號
+        LampF11Text = "F11 量測中";
+        if (isStart)
+        {
+            LampF11Bg = "#DCFCE7";
+            LampF11Fg = "#166534";
+        }
+        else
+        {
+            LampF11Bg = "#E2E8F0";
+            LampF11Fg = "#64748B";
+        }
+
+        // 4. F12 錄製中燈號與即時 HH:mm:ss 計時
+        LampF12Text = "F12 錄製中";
+        IsIncaRecordingActive = isRec;
+        if (isRec)
+        {
+            LampF12Bg = "#FEE2E2";
+            LampF12Fg = "#B91C1C";
+            _incaRecordStartUtc ??= DateTime.UtcNow;
+            TimeSpan elapsed = DateTime.UtcNow - _incaRecordStartUtc.Value;
+            IncaRecordElapsedText = elapsed.ToString(@"hh\:mm\:ss");
+        }
+        else
+        {
+            LampF12Bg = "#E2E8F0";
+            LampF12Fg = "#64748B";
+            _incaRecordStartUtc = null;
+            IncaRecordElapsedText = string.Empty;
+        }
 
         if (isRec)
         {
@@ -674,30 +787,39 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (!_incaTarget.IsConnected)
         {
-            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            StatusMessage = "請先點擊「連線 INCA」連線至 Experiment。";
             return;
         }
 
         _isEnumeratingInca = true;
+        LampF3Text = "F3 切換中...";
+        LampF3Bg = "#FEF3C7";
+        LampF3Fg = "#B45309";
         try
         {
-            StatusMessage = "正在通知 INCA 初始化硬體並連線至 ECU...";
-            await Task.Yield();
-
-            bool ok = _incaTarget.TryInitializeIncaHardware(out string msg);
-            RefreshIncaHardwareAndRunState();
-            StatusMessage = msg;
-
-            if (!ok)
+            StatusMessage = "正在通知 INCA 初始化硬體並連線至 ECU (F3)...";
+            var res = await _incaTarget.RunOnStaAsync(() =>
             {
-                MessageBox.Show(msg, "INCA 連線 ECU", MessageBoxButton.OK, MessageBoxImage.Warning);
+                bool ok = _incaTarget.TryInitializeIncaHardware(out string msg);
+                var live = _incaTarget.GetIncaLiveStatus();
+                _incaTarget.CheckMemoryPageStatus(out bool dc, out bool wp, out string pd);
+                return (ok, msg, live, dc, wp, pd);
+            });
+
+            UpdateRunStateBadgeFromStatus(res.live);
+            UpdateMemoryPageBadge(connected: true, isWorkingPage: res.wp);
+            StatusMessage = res.msg;
+
+            if (!res.ok)
+            {
+                MessageBox.Show(res.msg, "INCA 連線 ECU (F3)", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
-            if (_incaTarget.CheckMemoryPageStatus(out bool dataConform, out bool isWorkPage, out string pageDetail) && !dataConform)
+            if (!res.dc)
             {
                 var choice = MessageBox.Show(
-                    $"偵測到 ECU 與本機 Dataset 校驗碼不一致 ({pageDetail})：\n\n" +
+                    $"偵測到 ECU 與本機 Dataset 校驗碼不一致 ({res.pd})：\n\n" +
                     "• 按「是 (Yes)」：將本機 Working Page 下載至 ECU (Download)\n" +
                     "• 按「否 (No)」：從 ECU 上傳實車數值至本機 (Upload)\n" +
                     "• 按「取消 (Cancel)」：暫不處理，維持現狀",
@@ -710,6 +832,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     if (_incaTarget.TrySyncMemoryPage(downloadToEcu: choice == MessageBoxResult.Yes, out string syncMsg))
                     {
                         StatusMessage = syncMsg;
+                        UpdateMemoryPageBadge(connected: true, isWorkingPage: _incaTarget.IsWorkingPage);
                         if (!string.IsNullOrEmpty(SelectedParameterName))
                             LoadSelectedParameterToEditor(SelectedParameterName);
                     }
@@ -719,9 +842,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     }
                 }
             }
-            else if (!isWorkPage)
+            else if (!res.wp)
             {
-                StatusMessage = $"⚠️ {pageDetail}（建議在 INCA 切至 Working Page 才能即時修改參數）";
+                StatusMessage = $"⚠️ {res.pd}（建議切至 Working Page 才能即時修改參數）";
             }
         }
         finally
@@ -735,7 +858,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (!_incaTarget.IsConnected)
         {
-            StatusMessage = "請先點擊「🔌 連線 INCA」連線至 Experiment。";
+            StatusMessage = "請先點擊「連線 INCA」連線至 Experiment。";
             return;
         }
 
@@ -744,7 +867,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         _ = _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
         _incaTarget.IsMonitoring = true;
         IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中 (唯讀監控)";
-        StatusMessage = "▶ 已啟動資料傳輸監控（唯讀模式，不影響 INCA 原有量測與錄製）";
+        StatusMessage = "▶ 已啟動本機 100ms 即時輪詢通訊";
     }
 
     [RelayCommand]
@@ -752,26 +875,58 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (!_incaTarget.IsConnected)
         {
-            MessageBox.Show("請先點擊「🔌 連線 INCA」連線。", "INCA 量測", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("請先點擊「連線 INCA」連線。", "啟動量測 (F11)", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
+        LampF11Text = "F11 切換中...";
+        LampF11Bg = "#FEF3C7";
+        LampF11Fg = "#B45309";
         _incaPollFailCount = 0;
         _incaTarget.ResumeMonitoringCaches();
         var res = await _incaTarget.RunOnStaAsync(() =>
         {
             bool ok = _incaTarget.TryTriggerIncaHardwareMeasure(out string msg);
-            return (ok, msg);
+            var live = _incaTarget.GetIncaLiveStatus();
+            return (ok, msg, live);
         });
+        _lastIncaStatusCheckUtc = DateTime.UtcNow;
+        UpdateRunStateBadgeFromStatus(res.live);
+
         if (res.ok)
         {
             IncaMeasureStatusText = "INCA 監控狀態：● 硬體量測與監控中";
-            StatusMessage = $"⏺ {res.msg}";
+            StatusMessage = $"▶ {res.msg}";
         }
         else
         {
-            MessageBox.Show(res.msg, "啟動 INCA 量測", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(res.msg, "啟動 INCA 量測 (F11)", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    [RelayCommand]
+    private async Task StopIncaHardwareMeasureAsync()
+    {
+        if (!_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先點擊「連線 INCA」連線至 Experiment。";
+            return;
+        }
+
+        LampF9Text = "F9 切換中...";
+        LampF9Bg = "#FEF3C7";
+        LampF9Fg = "#B45309";
+        var res = await _incaTarget.RunOnStaAsync(() =>
+        {
+            bool ok = _incaTarget.TryStopIncaHardwareMeasure(out string msg);
+            var live = _incaTarget.GetIncaLiveStatus();
+            return (ok, msg, live);
+        });
+        _lastIncaStatusCheckUtc = DateTime.UtcNow;
+        UpdateRunStateBadgeFromStatus(res.live);
+        StatusMessage = res.msg;
+        if (!res.ok)
+            MessageBox.Show(res.msg, "停止 INCA 量測 (F9)", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     [RelayCommand]
@@ -788,7 +943,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         }
 
         IncaMeasureStatusText = "INCA 監控狀態：■ 本地監控已暫停 (INCA 原狀維持)";
-        StatusMessage = "⏹ 已結束本程式資料傳輸監控（INCA 端量測與錄製維持原狀，未被停止）";
+        StatusMessage = "⏹ 已結束本程式通訊輪詢（不控制 INCA，端上量測與錄製維持原狀）";
     }
 
     [RelayCommand]
@@ -798,48 +953,85 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private void StopIncaMeasurement() => StopMonitorSafely();
 
     [RelayCommand]
-    private void StartIncaRecord()
+    private async Task StartIncaRecordAsync()
     {
         if (!_incaTarget.IsConnected)
         {
-            StatusMessage = "請先連線至 INCA 實車標定工作站。";
+            StatusMessage = "請先連線至 INCA Experiment。";
             return;
         }
 
-        if (_incaTarget.TryStartIncaRecording(out string msg))
+        LampF12Text = "F12 切換中...";
+        LampF12Bg = "#FEF3C7";
+        LampF12Fg = "#B45309";
+        var res = await _incaTarget.RunOnStaAsync(() =>
         {
-            IsIncaRecordingActive = true;
-            IncaMeasureStatusText = "INCA 監控狀態：🔴 錄製中 (F12)";
-            StatusMessage = msg;
+            bool ok = _incaTarget.TryStartIncaRecording(out string msg);
+            var live = _incaTarget.GetIncaLiveStatus();
+            return (ok, msg, live);
+        });
+
+        if (res.ok)
+            _incaRecordStartUtc = DateTime.UtcNow;
+        _lastIncaStatusCheckUtc = DateTime.UtcNow;
+        UpdateRunStateBadgeFromStatus(res.live);
+
+        if (res.ok)
+        {
+            StatusMessage = res.msg;
         }
         else
         {
-            MessageBox.Show(msg, "INCA 錄製", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(res.msg, "INCA 錄製 (F12)", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
     [RelayCommand]
-    private void StopAndSaveIncaRecord()
+    private async Task StopAndSaveIncaRecordAsync()
     {
         if (!_incaTarget.IsConnected) return;
 
-        string folder = string.IsNullOrWhiteSpace(AutoFuelLogFolder)
-            ? Path.Combine(AppContext.BaseDirectory, "AutoCalLogs")
-            : AutoFuelLogFolder;
+        string rawProj = string.IsNullOrWhiteSpace(_incaTarget.ExperimentName)
+            ? "INCA"
+            : _incaTarget.ExperimentName;
+        foreach (char ch in Path.GetInvalidFileNameChars())
+            rawProj = rawProj.Replace(ch, '_');
 
-        string fileName = $"INCA_{DateTime.Now:yyyyMMdd_HHmmss}";
-        bool useMdf4 = AutoFuelLogFormatIndex == 0;
-
-        if (_incaTarget.TryStopAndSaveIncaRecording(folder, fileName, useMdf4, out _, out string msg))
+        var dlg = new Microsoft.Win32.SaveFileDialog
         {
-            IsIncaRecordingActive = false;
-            IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中";
-            StatusMessage = msg;
+            Title = "停錄並儲存 INCA 測量檔",
+            Filter = "MDF4 測量檔 (*.mf4)|*.mf4|MDF3 測量檔 (*.dat)|*.dat",
+            DefaultExt = ".mf4",
+            FileName = $"{rawProj}_{DateTime.Now:yyyyMMdd_HHmmss}.mf4"
+        };
+        if (!string.IsNullOrWhiteSpace(AutoFuelLogFolder) && Directory.Exists(AutoFuelLogFolder))
+            dlg.InitialDirectory = AutoFuelLogFolder;
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        LampF12Text = "F12 停錄中...";
+        LampF12Bg = "#FEF3C7";
+        LampF12Fg = "#B45309";
+        var res = await _incaTarget.RunOnStaAsync(() =>
+        {
+            bool ok = _incaTarget.TryStopAndSaveIncaRecordingToFile(dlg.FileName, out string msg);
+            var live = _incaTarget.GetIncaLiveStatus();
+            return (ok, msg, live);
+        });
+
+        _incaRecordStartUtc = null;
+        IncaRecordElapsedText = string.Empty;
+        _lastIncaStatusCheckUtc = DateTime.UtcNow;
+        UpdateRunStateBadgeFromStatus(res.live);
+
+        if (res.ok)
+        {
+            StatusMessage = res.msg;
         }
         else
         {
-            IsIncaRecordingActive = false;
-            MessageBox.Show(msg, "INCA 存檔", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(res.msg, "停錄存檔", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -972,6 +1164,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 _lastIncaStatusCheckUtc = DateTime.UtcNow;
                 UpdateRunStateBadgeFromStatus(bg.Status);
                 UpdateMemoryPageBadge(connected: true, isWorkingPage: bg.IsWp);
+            }
+            else if (_incaRecordStartUtc.HasValue)
+            {
+                IncaRecordElapsedText = (DateTime.UtcNow - _incaRecordStartUtc.Value).ToString(@"hh\:mm\:ss");
             }
 
             if (!shouldMonitor)

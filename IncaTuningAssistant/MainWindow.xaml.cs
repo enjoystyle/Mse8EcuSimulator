@@ -49,6 +49,8 @@ public partial class MainWindow : Window
                 Console.WriteLine($"[VerifyMap] SelectedParameterName='{_vm.SelectedParameterName}'");
                 Console.WriteLine($"[VerifyMap] IsSelectedScalar={_vm.IsSelectedScalar}");
                 Console.WriteLine($"[VerifyMap] SelectedTableView={(_vm.SelectedTableView == null ? "NULL" : $"{_vm.SelectedTableView.Count} rows x {_vm.SelectedTableView.Table?.Columns.Count} cols")}");
+                Console.WriteLine($"[VerifyMap] LoadedFileName='{_vm.LoadedFileName}'");
+                Console.WriteLine($"[VerifyMap] IncaPageBadge='{_vm.IncaPageBadge}' | WP='{_vm.IncaWpName}' | RP='{_vm.IncaRpName}'");
                 Console.WriteLine($"[VerifyMap] StatusMessage='{_vm.StatusMessage}'");
             }
             finally

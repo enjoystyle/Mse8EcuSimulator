@@ -31,6 +31,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private int _isPollingInca;
     private bool _isEnumeratingInca;
     private int _incaPollFailCount;
+    private bool _autoPauseOnIncaStop;
     private DateTime _lastIncaStatusCheckUtc = DateTime.MinValue;
 
     [ObservableProperty] private bool _isIncaConnected;
@@ -46,6 +47,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     [ObservableProperty] private bool _isIncaWorkingPage = true;
     [ObservableProperty] private string _incaDatasetName = "--";
+    [ObservableProperty] private string _incaWpName = string.Empty;
+    [ObservableProperty] private string _incaRpName = string.Empty;
     [ObservableProperty] private string _incaPageBadge = "Page: --";
     [ObservableProperty] private string _incaPageBg = "#E2E8F0";
     [ObservableProperty] private string _incaPageFg = "#64748B";
@@ -102,6 +105,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 IncaRunStateBg = "#FEE2E2";
                 IncaRunStateFg = "#991B1B";
                 IncaDatasetName = "--";
+                IncaWpName = string.Empty;
+                IncaRpName = string.Empty;
                 _incaRecordStartUtc = null;
                 IncaRecordElapsedText = string.Empty;
                 UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
@@ -566,14 +571,22 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
             RebuildAutoFuelMapView();
 
+            var pageDetails = await _incaTarget.RunOnStaAsync(() =>
+            {
+                _incaTarget.GetProjectAndPageDetails(out string proj, out string wpN, out string rpN, out bool wp);
+                return (proj, wpN, rpN, wp);
+            });
+            if (!string.IsNullOrWhiteSpace(pageDetails.proj))
+            {
+                LoadedFileName = $"{pageDetails.proj} ({calParamsFinal.Count} 參數)";
+            }
+            IncaWpName = pageDetails.wpN;
+            IncaRpName = pageDetails.rpN;
+            IncaDatasetName = pageDetails.wp ? pageDetails.wpN : pageDetails.rpN;
+
             ConnectProgressValue = 100;
             RefreshIncaHardwareAndRunState();
-            await _incaTarget.RunOnStaAsync(() =>
-            {
-                _incaTarget.CheckMemoryPageStatus(out _, out bool wp, out _);
-                return wp;
-            });
-            UpdateMemoryPageBadge(connected: true, isWorkingPage: _incaTarget.IsWorkingPage);
+            UpdateMemoryPageBadge(connected: true, isWorkingPage: pageDetails.wp);
             string cacheTag = bgLoad.usedCache ? "⚡ 本機專案快取秒連" : "✅ INCA 極速枚舉並已建立快取";
             StatusMessage = $"{cacheTag}：{_incaTarget.ExperimentName}（量測 {bgLoad.finalMeas.Count:N0} 個 / 標定 {calParamsFinal.Count:N0} 個），請按「▶ 啟動」開始讀取";
         }
@@ -601,6 +614,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         _incaRecordStartUtc = null;
         IncaRecordElapsedText = string.Empty;
         IncaDatasetName = "--";
+        IncaWpName = string.Empty;
+        IncaRpName = string.Empty;
         IncaMeasureStatusText = "INCA 量測狀態：未啟動";
         ActiveModeBadge = "INCA 工作站 (離線編輯)";
         RefreshIncaHardwareAndRunState();
@@ -642,19 +657,21 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
         IsIncaWorkingPage = isWorkingPage;
         CanEditCalibration = isWorkingPage;
-        string dsSuffix = string.IsNullOrWhiteSpace(IncaDatasetName) || IncaDatasetName == "--"
-            ? string.Empty
-            : $" | {IncaDatasetName}";
-
         if (isWorkingPage)
         {
-            IncaPageBadge = $"WP 工作頁{dsSuffix}";
+            string wpLabel = !string.IsNullOrWhiteSpace(IncaWpName) ? IncaWpName : IncaDatasetName;
+            IncaPageBadge = string.IsNullOrWhiteSpace(wpLabel) || wpLabel == "--"
+                ? "● WP 工作頁"
+                : $"● WP: {wpLabel}";
             IncaPageBg = "#DCFCE7";
             IncaPageFg = "#166534";
         }
         else
         {
-            IncaPageBadge = $"🔒 RP 參考頁{dsSuffix}";
+            string rpLabel = !string.IsNullOrWhiteSpace(IncaRpName) ? IncaRpName : IncaDatasetName;
+            IncaPageBadge = string.IsNullOrWhiteSpace(rpLabel) || rpLabel == "--"
+                ? "🔒 RP 參考頁"
+                : $"🔒 RP: {rpLabel}";
             IncaPageBg = "#DBEAFE";
             IncaPageFg = "#1D4ED8";
         }
@@ -863,11 +880,18 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         }
 
         _incaPollFailCount = 0;
+        _autoPauseOnIncaStop = _incaTarget.IsMeasuring;
         _incaTarget.ResumeMonitoringCaches();
         _ = _incaTarget.RunOnStaAsync(() => _incaTarget.RefreshActiveMeasureLabels());
         _incaTarget.IsMonitoring = true;
-        IncaMeasureStatusText = "INCA 監控狀態：● 資料接收中 (唯讀監控)";
-        StatusMessage = "▶ 已啟動本機 100ms 即時輪詢通訊";
+        if (!_incaPollTimer.IsEnabled)
+            _incaPollTimer.Start();
+        IncaMeasureStatusText = _incaTarget.IsMeasuring
+            ? "INCA 監控狀態：● 資料接收中 (唯讀監控)"
+            : "INCA 監控狀態：● 純輪詢監控中 (無 ECU/未啟動 F11)";
+        StatusMessage = _incaTarget.IsMeasuring
+            ? "▶ 已啟動本機 100ms 即時輪詢通訊"
+            : "▶ 已啟動純輪詢監控（未呼叫 INCA F11，無 ECU 時亦可讀取通道目前值）";
     }
 
     [RelayCommand]
@@ -883,6 +907,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         LampF11Bg = "#FEF3C7";
         LampF11Fg = "#B45309";
         _incaPollFailCount = 0;
+        _autoPauseOnIncaStop = true;
         _incaTarget.ResumeMonitoringCaches();
         var res = await _incaTarget.RunOnStaAsync(() =>
         {
@@ -892,6 +917,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         });
         _lastIncaStatusCheckUtc = DateTime.UtcNow;
         UpdateRunStateBadgeFromStatus(res.live);
+        if (res.ok && !_incaPollTimer.IsEnabled)
+            _incaPollTimer.Start();
 
         if (res.ok)
         {
@@ -1131,7 +1158,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
 
-                if (!_incaTarget.IsMeasuring)
+                if (_autoPauseOnIncaStop && !_incaTarget.IsMeasuring)
                 {
                     return (Valid: true, StoppedByInca: true, StatusUpdated: statusUpdated,
                             Status: liveStatus, IsWp: isWp,

@@ -34,9 +34,9 @@
                         Command="{Binding RefreshIncaMetadataCacheCommand}"
                         ToolTip="強制重新同步 INCA Experiment 參數並更新版本快取"
                         Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
-                <Button Content="▶ 啟動"
+                <Button Content="▶ 啟動監控"
                         Command="{Binding StartMonitorOnlyCommand}"
-                        ToolTip="啟動本程式與 INCA 的 100ms 即時輪詢通訊"
+                        ToolTip="僅啟動本程式 100ms 即時輪詢通訊（不呼叫 INCA F11，無 ECU 硬體時亦可讀取通道預設值）"
                         Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
                 <Button Content="⏹ 結束"
                         Command="{Binding StopMonitorSafelyCommand}"

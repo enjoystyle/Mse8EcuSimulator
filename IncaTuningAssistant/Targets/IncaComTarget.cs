@@ -1241,6 +1241,114 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
     }
 
+    /// <summary>讀取 INCA 實車裝置 (XCP/ETK) 的 A2L 專案名稱、WP Dataset 名稱、RP Dataset 名稱與目前作用頁面。</summary>
+    public bool GetProjectAndPageDetails(out string projectName, out string wpName, out string rpName, out bool isWorkPage)
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            var r = _sta.Invoke(() =>
+            {
+                bool ok = GetProjectAndPageDetails(out string p, out string w, out string rp, out bool isWp);
+                return (ok, p, w, rp, isWp);
+            });
+            projectName = r.p;
+            wpName = r.w;
+            rpName = r.rp;
+            isWorkPage = r.isWp;
+            return r.ok;
+        }
+
+        projectName = ExperimentName;
+        wpName = string.Empty;
+        rpName = string.Empty;
+        isWorkPage = IsWorkingPage;
+        if (!IsConnected || _experiment is not { } exp) return false;
+
+        dynamic? devices = null;
+        try
+        {
+            devices = exp.GetAllDevices();
+            if (devices is Array devArr)
+            {
+                foreach (object? item in devArr)
+                {
+                    if (item == null) continue;
+                    dynamic dev = item;
+                    object? wpObj = null;
+                    object? rpObj = null;
+                    object? projObj = null;
+                    try
+                    {
+                        string dName = "";
+                        try { dName = Convert.ToString(dev.GetName()) ?? ""; } catch { }
+                        if (!dName.Contains("XCP", StringComparison.OrdinalIgnoreCase) &&
+                            !dName.Contains("ETK", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        try { isWorkPage = Convert.ToBoolean(dev.IsTargetOnWorkPage()); } catch { }
+                        IsWorkingPage = isWorkPage;
+
+                        try { wpName = ExtractIncaDbLeafName(Convert.ToString(dev.GetWorkingDataSetDataBasePath())); } catch { }
+                        try { rpName = ExtractIncaDbLeafName(Convert.ToString(dev.GetReferenceDataSetDataBasePath())); } catch { }
+
+                        string p = string.Empty;
+                        try { p = ExtractIncaDbLeafName(Convert.ToString(dev.GetProjectDataBasePath())); } catch { }
+                        if (string.IsNullOrWhiteSpace(p))
+                        {
+                            try { p = Path.GetFileNameWithoutExtension(Convert.ToString(dev.GetDescriptionFileName()) ?? ""); } catch { }
+                        }
+                        if (!string.IsNullOrWhiteSpace(p))
+                            projectName = p;
+
+                        return true;
+                    }
+                    finally
+                    {
+                        SafeReleaseCom(projObj);
+                        SafeReleaseCom(rpObj);
+                        SafeReleaseCom(wpObj);
+                        SafeReleaseCom(item);
+                    }
+                }
+            }
+        }
+        catch { }
+        finally { SafeReleaseCom(devices); }
+
+        return false;
+    }
+
+    private static string ExtractIncaDbLeafName(string? dbPath)
+    {
+        if (string.IsNullOrWhiteSpace(dbPath)) return string.Empty;
+        string trimmed = dbPath.Trim().TrimEnd('\\', '/');
+        int idx = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+        return idx >= 0 ? trimmed[(idx + 1)..].Trim() : trimmed;
+    }
+
+    private static string TryReadComObjectName(object? obj)
+    {
+        if (obj == null) return string.Empty;
+        try { return Convert.ToString(((dynamic)obj).GetName())?.Trim() ?? string.Empty; }
+        catch { return string.Empty; }
+    }
+
+    private static string TryReadComDatasetName(object? pageObj)
+    {
+        if (pageObj == null) return string.Empty;
+        string direct = TryReadComObjectName(pageObj);
+        if (!string.IsNullOrWhiteSpace(direct)) return direct;
+
+        object? ds = null;
+        try { ds = ((dynamic)pageObj).GetDataset(); } catch { }
+        if (ds == null)
+        {
+            try { ds = ((dynamic)pageObj).GetDataSet(); } catch { }
+        }
+        try { return TryReadComObjectName(ds); }
+        finally { SafeReleaseCom(ds); }
+    }
+
     /// <summary>快速取得目前開啟的 Experiment 名稱與 ECU 裝置的 Project / Dataset 名稱（耗時 &lt; 5 ms）。</summary>
     public (string ExperimentName, string DatasetInfo) GetCurrentDatasetInfo()
     {
@@ -1249,6 +1357,13 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
         if (!IsConnected || _experiment is not { } exp)
             return (string.Empty, string.Empty);
+
+        if (GetProjectAndPageDetails(out string projName, out string wpName, out _, out _))
+        {
+            string combined = $"{projName} / {wpName}".Trim(' ', '/');
+            if (!string.IsNullOrWhiteSpace(combined))
+                return (ExperimentName, combined);
+        }
 
         string expName = ExperimentName;
         string dsInfo = string.Empty;

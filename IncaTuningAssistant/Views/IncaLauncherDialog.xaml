@@ -47,7 +47,14 @@
                               Grid.Row="2"
                               BorderBrush="#E2E8F0"
                               SelectedItemChanged="OnCatalogTreeSelectedItemChanged"
-                              MouseDoubleClick="OnCatalogTreeDoubleClick">
+                              MouseDoubleClick="OnCatalogTreeDoubleClick"
+                              PreviewMouseRightButtonDown="OnCatalogTreePreviewMouseRightButtonDown"
+                              ContextMenuOpening="OnCatalogTreeContextMenuOpening">
+                        <TreeView.ContextMenu>
+                            <ContextMenu x:Name="TreeFolderContextMenu">
+                                <MenuItem x:Name="RescanFolderMenuItem" Header="🔄 僅重新掃描此資料夾" Click="OnRescanSingleFolderClick"/>
+                            </ContextMenu>
+                        </TreeView.ContextMenu>
                         <TreeView.ItemContainerStyle>
                             <Style TargetType="TreeViewItem">
                                 <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
@@ -90,6 +97,8 @@
                     </StackPanel>
                     <DockPanel Grid.Row="2" Margin="0,0,0,6">
                         <TextBlock Text="Project：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
+                        <Button x:Name="RefreshProjectBtn" Content="🔄" DockPanel.Dock="Right" Padding="6,2" Margin="6,0,0,0"
+                                ToolTip="僅重新讀取此 Project 的 Dataset 清單" Click="OnRefreshProjectClick"/>
                         <ComboBox x:Name="ProjectCombo" DisplayMemberPath="Name" SelectionChanged="OnProjectSelectionChanged" Padding="5,3"/>
                     </DockPanel>
                     <DockPanel Grid.Row="3" Margin="0,0,0,6">

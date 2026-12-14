@@ -194,6 +194,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         public string DirectoryFingerprint { get; set; } = string.Empty;
         public string CurrentDatabaseName { get; set; } = string.Empty;
         public List<string> RegisteredDatabases { get; set; } = new();
+        public List<string> MruFolders { get; set; } = new();
         public List<IncaExperimentEntry> Experiments { get; set; } = new();
         public List<IncaProjectEntry> Projects { get; set; } = new();
 
@@ -207,7 +208,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     private const string IncaOidAlphabet = "0123456789abcdefghijklmnopqrstuv";
 
     /// <summary>
-    /// 第一層快篩：計算 INCA 資料庫實體目錄指紋（子資料夾數、頂層檔案數、最大 LastWriteTimeUtc 與索引檔長度，耗時 &lt; 2ms，零 COM 呼叫）。
+    /// 第一層快篩：遞迴遍歷資料庫實體目錄下所有有效檔案（排除 *.lck / *.tmp / *.swp），計算有效檔案總數與所有檔案 LastWriteTimeUtc/Length 雜湊與最大值（純 NTFS 查詢約 20ms）。
     /// </summary>
     public string ComputeDatabaseDirectoryFingerprint(string? dbPath)
     {
@@ -222,36 +223,32 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         {
             var di = new DirectoryInfo(dir);
             long maxTicks = di.LastWriteTimeUtc.Ticks;
+            int validCount = 0;
+            ulong fnv = 14695981039346656037UL;
 
-            var subDirs = di.GetDirectories();
-            foreach (var sd in subDirs)
+            foreach (var f in di.EnumerateFiles("*", SearchOption.AllDirectories))
             {
-                long t = sd.LastWriteTimeUtc.Ticks;
-                if (t > maxTicks) maxTicks = t;
-            }
-
-            var files = di.GetFiles();
-            long idxLen = 0;
-            long dmpLen = 0;
-            foreach (var f in files)
-            {
-                // 忽略短暫 lock/swap 暫存檔以免開啟 INCA 時誤判變更
-                if (f.Name.EndsWith(".swp", StringComparison.OrdinalIgnoreCase) ||
-                    f.Name.EndsWith(".lck", StringComparison.OrdinalIgnoreCase))
+                string ext = f.Extension;
+                if (string.Equals(ext, ".lck", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(ext, ".tmp", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(ext, ".swp", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
+                validCount++;
                 long t = f.LastWriteTimeUtc.Ticks;
                 if (t > maxTicks) maxTicks = t;
 
-                if (string.Equals(f.Name, "sobjects.idx", StringComparison.OrdinalIgnoreCase))
-                    idxLen = f.Length;
-                else if (string.Equals(f.Name, "dbconfig.dmp", StringComparison.OrdinalIgnoreCase))
-                    dmpLen = f.Length;
+                string token = $"{f.Name}|{t}|{f.Length}";
+                foreach (char ch in token)
+                {
+                    fnv ^= ch;
+                    fnv *= 1099511628211UL;
+                }
             }
 
-            return $"v6|d={subDirs.Length}|f={files.Length}|t={maxTicks}|idx={idxLen}|dmp={dmpLen}";
+            return $"v7|n={validCount}|t={maxTicks}|h={fnv:X16}";
         }
         catch
         {
@@ -435,15 +432,29 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         string? targetDatabaseName = null,
         IncaDatabaseTreeInfo? previousCache = null,
         Action<int, int, int, int>? onProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<string>? mruFolders = null,
+        Action<List<IncaExperimentEntry>, List<IncaProjectEntry>>? onMruBatchCompleted = null)
     {
         if (!_sta.IsOnStaThread)
-            return _sta.Invoke(() => ScanIncaDatabaseTree(targetDatabaseName, previousCache, onProgress, ct));
+            return _sta.Invoke(() => ScanIncaDatabaseTree(targetDatabaseName, previousCache, onProgress, ct, mruFolders, onMruBatchCompleted));
 
         var info = new IncaDatabaseTreeInfo
         {
             IsIncrementalResult = previousCache != null
         };
+        var mruSource = mruFolders ?? previousCache?.MruFolders;
+        if (mruSource != null)
+        {
+            foreach (string mf in mruSource)
+            {
+                if (!string.IsNullOrWhiteSpace(mf) &&
+                    !info.MruFolders.Contains(mf, StringComparer.OrdinalIgnoreCase))
+                {
+                    info.MruFolders.Add(mf);
+                }
+            }
+        }
         var (curName, dbList) = GetIncaDatabaseList();
         info.RegisteredDatabases.AddRange(dbList);
 
@@ -541,7 +552,17 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             // 2) 舊快取中已解析過 (BindingResolved 或 Datasets > 0) 的資料夾，若發生變動則於增量掃描立即重算
             var eagerResolveFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(activeWsFolder))
-                eagerResolveFolders.Add(activeWsFolder.Trim('\\', '/'));
+            {
+                string cleanAct = activeWsFolder.Trim('\\', '/');
+                eagerResolveFolders.Add(cleanAct);
+                if (!info.MruFolders.Contains(cleanAct, StringComparer.OrdinalIgnoreCase))
+                    info.MruFolders.Insert(0, cleanAct);
+            }
+            foreach (string mf in info.MruFolders)
+            {
+                if (!string.IsNullOrWhiteSpace(mf))
+                    eagerResolveFolders.Add(mf.Trim('\\', '/'));
+            }
             if (previousCache != null)
             {
                 foreach (var p in previousCache.Projects)
@@ -560,16 +581,38 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             try { rootFoldersObj = dbObj.GetAllIncaFolders(); }
             catch { try { rootFoldersObj = dbObj.GetAllFolders(); } catch { } }
 
-            var rootList = new List<object>();
-            foreach (object rf in EnumerateComCollection(rootFoldersObj))
-                rootList.Add(rf);
+            var mruPriority = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < info.MruFolders.Count; i++)
+            {
+                string firstSeg = info.MruFolders[i].Trim('\\', '/').Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(firstSeg) && !mruPriority.ContainsKey(firstSeg))
+                    mruPriority[firstSeg] = i;
+            }
 
-            int totalRoots = rootList.Count;
+            var mruRoots = new List<(int Priority, object Folder)>();
+            var otherRoots = new List<object>();
+            foreach (object rf in EnumerateComCollection(rootFoldersObj))
+            {
+                string rName = TryReadComObjectName(rf);
+                if (!string.IsNullOrWhiteSpace(rName) && mruPriority.TryGetValue(rName, out int prio))
+                    mruRoots.Add((prio, rf));
+                else
+                    otherRoots.Add(rf);
+            }
+            mruRoots.Sort((a, b) => a.Priority.CompareTo(b.Priority));
+
+            var orderedRoots = new List<object>(mruRoots.Count + otherRoots.Count);
+            foreach (var mr in mruRoots) orderedRoots.Add(mr.Folder);
+            orderedRoots.AddRange(otherRoots);
+
+            int totalRoots = orderedRoots.Count;
+            int mruRootCount = mruRoots.Count;
             int doneRoots = 0;
             var visitedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            long lastProgressTick = Environment.TickCount64;
             onProgress?.Invoke(0, totalRoots, 0, 0);
 
-            foreach (object rootFolder in rootList)
+            foreach (object rootFolder in orderedRoots)
             {
                 try
                 {
@@ -596,8 +639,22 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 finally
                 {
                     doneRoots++;
-                    if (doneRoots == totalRoots || doneRoots % 3 == 0)
+                    if (mruRootCount > 0 && doneRoots == mruRootCount && onMruBatchCompleted != null && !ct.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            onMruBatchCompleted(
+                                new List<IncaExperimentEntry>(info.Experiments),
+                                new List<IncaProjectEntry>(info.Projects));
+                        }
+                        catch { }
+                    }
+                    long nowTick = Environment.TickCount64;
+                    if (doneRoots == totalRoots || nowTick - lastProgressTick >= 300)
+                    {
+                        lastProgressTick = nowTick;
                         onProgress?.Invoke(doneRoots, totalRoots, info.Experiments.Count, info.Projects.Count);
+                    }
                     SafeReleaseCom(rootFolder);
                 }
             }
@@ -985,12 +1042,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     if (string.IsNullOrWhiteSpace(itemName)) continue;
 
                     string itemPath = $"{currentPath}\\{itemName}";
-                    try
-                    {
-                        string p = Convert.ToString(item.GetNameWithPath()) ?? "";
-                        if (!string.IsNullOrWhiteSpace(p)) itemPath = p;
-                    }
-                    catch { }
 
                     string comType = string.Empty;
                     try { comType = Microsoft.VisualBasic.Information.TypeName(comp) ?? string.Empty; } catch { }
@@ -1018,35 +1069,34 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     if (!isExp && !isWs && !isProj)
                         continue;
 
-                    string oid = string.Empty;
-                    string stamp = string.Empty;
-                    try { oid = Convert.ToString(item.GetOID()) ?? string.Empty; } catch { }
-                    try { stamp = Convert.ToString(item.GetDate()) ?? string.Empty; } catch { }
-
                     if (isProj)
                     {
                         string pKey = $"{currentPath}|{itemName}";
+                        string oid = string.Empty;
+                        string stamp = string.Empty;
                         List<IncaDatasetEntry> datasets;
                         if (prevProjects.TryGetValue(pKey, out var prevProj))
                         {
+                            // 名稱清單未變動的 Project：直接沿用舊快取 Datasets 清單，跳過 GetAllDatasets / GetDate COM 呼叫
                             seenPrevProjects.Add(pKey);
-                            bool sameStamp = string.IsNullOrEmpty(stamp) ||
-                                             (!string.IsNullOrEmpty(prevProj.ItemStamp) &&
-                                              string.Equals(prevProj.ItemStamp, stamp, StringComparison.Ordinal));
-                            if (sameStamp)
+                            datasets = prevProj.Datasets;
+                            stamp = prevProj.ItemStamp;
+                            if (isEagerFolder && datasets.Count == 0)
                             {
-                                datasets = prevProj.Datasets;
-                            }
-                            else
-                            {
-                                datasets = isEagerFolder ? ReadProjectDatasets(comp) : new List<IncaDatasetEntry>();
+                                datasets = ReadProjectDatasets(comp);
                                 deltaUpdated++;
                             }
                         }
                         else
                         {
+                            try { stamp = Convert.ToString(item.GetDate()) ?? string.Empty; } catch { }
                             datasets = isEagerFolder ? ReadProjectDatasets(comp) : new List<IncaDatasetEntry>();
                             deltaUpdated++;
+                        }
+
+                        if (isEagerFolder)
+                        {
+                            try { oid = Convert.ToString(item.GetOID()) ?? string.Empty; } catch { }
                         }
 
                         keepComAliveForFolder = isEagerFolder;
@@ -1068,28 +1118,33 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         string defProj = string.Empty;
                         string defDs = string.Empty;
                         string defExp = string.Empty;
+                        string stamp = string.Empty;
+                        string oid = string.Empty;
                         bool resolved = false;
 
                         if (prevExperiments.TryGetValue(eKey, out var prevExp))
                         {
+                            // 名稱清單未變動的 Workspace / Experiment：直接沿用舊快取關聯，省去重複 COM 呼叫
                             seenPrevExperiments.Add(eKey);
-                            bool sameStamp = string.IsNullOrEmpty(stamp) ||
-                                             (!string.IsNullOrEmpty(prevExp.ItemStamp) &&
-                                              string.Equals(prevExp.ItemStamp, stamp, StringComparison.Ordinal));
-                            if (sameStamp)
-                            {
-                                itemChangedOrNew = false;
-                                defProj = prevExp.DefaultProjectName;
-                                defDs = prevExp.DefaultDatasetName;
-                                defExp = prevExp.DefaultExperimentName;
-                                resolved = prevExp.BindingResolved;
-                            }
+                            itemChangedOrNew = false;
+                            defProj = prevExp.DefaultProjectName;
+                            defDs = prevExp.DefaultDatasetName;
+                            defExp = prevExp.DefaultExperimentName;
+                            stamp = prevExp.ItemStamp;
+                            resolved = prevExp.BindingResolved;
+                        }
+                        else
+                        {
+                            try { stamp = Convert.ToString(item.GetDate()) ?? string.Empty; } catch { }
+                            deltaUpdated++;
                         }
 
-                        if (itemChangedOrNew)
-                            deltaUpdated++;
-
                         bool needsResolveNow = isEagerFolder && (itemChangedOrNew || !resolved);
+                        if (isEagerFolder)
+                        {
+                            try { oid = Convert.ToString(item.GetOID()) ?? string.Empty; } catch { }
+                        }
+
                         keepComAliveForFolder = isEagerFolder;
                         folderItems.Add(new FolderExpWsHolder
                         {

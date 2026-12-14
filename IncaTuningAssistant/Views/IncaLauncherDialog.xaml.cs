@@ -273,11 +273,10 @@ public partial class IncaLauncherDialog : Window
                 _suppressDbSelectionChanged = false;
             }
 
-            // 2. 三層增量差異掃描 (Delta Scan)：
-            //    第一層：檢查 IncaCatalogCache_<DBHash>.json 是否存在且 OS DirectoryFingerprint 未變更 -> 0.05s 快取秒開
-            //    第二層：若目錄指紋變更或使用者點擊「重新掃描」 -> 執行增量 COM 差異比對，僅更新變動節點
+            // 2. 單一快取路徑 + 雙階段秒開體驗：
+            //    (a) 若快取存在且版本有效且非強制重掃 -> 0.05 秒直接秒開顯示畫面
+            //    (b) 同時在背景比對實體目錄指紋（排除 *.lck / *.tmp / *.swp）：若指紋變更則無感背景增量更新并動態刷新 TreeView
             string cachePath = GetCatalogCachePath(activeDb);
-            string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb));
 
             IncaComTarget.IncaDatabaseTreeInfo? existingCache = null;
             if (File.Exists(cachePath))
@@ -293,33 +292,31 @@ public partial class IncaLauncherDialog : Window
                                     existingCache.CacheSchemaVersion >= 7 &&
                                     (existingCache.Experiments.Count > 0 || existingCache.Projects.Count > 0);
 
-            bool fingerprintUnchanged = cacheValidSchema &&
-                                        !string.IsNullOrWhiteSpace(existingCache!.DirectoryFingerprint) &&
-                                        !string.IsNullOrWhiteSpace(currentFingerprint) &&
-                                        string.Equals(existingCache.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal);
-
             IncaComTarget.IncaDatabaseTreeInfo? tree = null;
             bool usedFastCache = false;
+            bool triggerBgDeltaAfterOpen = false;
 
-            if (!forceRescan && fingerprintUnchanged)
+            if (!forceRescan && cacheValidSchema)
             {
                 tree = existingCache;
                 usedFastCache = true;
+
+                string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb));
+                if (!string.IsNullOrWhiteSpace(currentFingerprint) &&
+                    !string.Equals(existingCache!.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal))
+                {
+                    triggerBgDeltaAfterOpen = true;
+                }
             }
             else
             {
                 IncaComTarget.IncaDatabaseTreeInfo? deltaBase = cacheValidSchema ? existingCache : null;
-                bool autoDeltaByFingerprint = !forceRescan && cacheValidSchema && !fingerprintUnchanged;
 
-                StatusText.Text = autoDeltaByFingerprint
-                    ? "偵測到資料庫變更，正在增量更新..."
-                    : (deltaBase != null
-                        ? "正在執行增量差異掃描 (比對變更項目)..."
-                        : "正在首次掃描 INCA 資料庫結構與預設綁定...");
+                StatusText.Text = deltaBase != null
+                    ? "正在優先比對最近使用資料夾 (增量差異掃描)..."
+                    : "正在首次掃描 INCA 資料庫結構與預設綁定...";
 
-                string progressPrefix = autoDeltaByFingerprint
-                    ? "偵測到資料庫變更，正在增量更新"
-                    : (deltaBase != null ? "正在增量比對資料夾" : "正在掃描資料夾");
+                string progressPrefix = deltaBase != null ? "正在增量比對資料夾" : "正在掃描資料夾";
 
                 tree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
                     activeDb,
@@ -331,7 +328,17 @@ public partial class IncaLauncherDialog : Window
                             StatusText.Text = $"{progressPrefix} {done}/{total}（已掃描 {expCnt} 個項目 / {projCnt} 個 Project）...";
                         });
                     },
-                    ct));
+                    ct,
+                    deltaBase?.MruFolders,
+                    (mruExps, mruProjs) =>
+                    {
+                        if (deltaBase == null) return;
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            ApplyPartialMruUpdate(mruExps, mruProjs);
+                        });
+                    }));
 
                 if (ct.IsCancellationRequested) return;
 
@@ -351,29 +358,13 @@ public partial class IncaLauncherDialog : Window
 
             if (ct.IsCancellationRequested || tree == null) return;
 
-            _treeInfo = tree;
-            _loadedProjectDatasets.Clear();
-            _resolvedFolderBindings.Clear();
-            foreach (var p in tree.Projects)
-            {
-                if (p.Datasets.Count > 0)
-                    _loadedProjectDatasets.Add($"{p.FolderPath}|{p.Name}");
-            }
-            foreach (var ex in tree.Experiments)
-            {
-                if (ex.BindingResolved && !string.IsNullOrWhiteSpace(ex.FolderPath))
-                    _resolvedFolderBindings.Add(ex.FolderPath.Trim('\\', '/'));
-            }
-            _fullTreeRoots = BuildFolderHierarchy(tree);
-            ApplyTreeFilter();
-
-            // 右側 Project 下拉選單依左側選取節點目錄動態篩選，不預先填入全資料庫 Project
-            ProjectCombo.ItemsSource = null;
-            DatasetList.ItemsSource = null;
+            ApplyTreeInfoToUi(tree, resetSelection: true);
 
             if (usedFastCache)
             {
-                finalStatus = $"⚡ 快取秒開：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
+                finalStatus = triggerBgDeltaAfterOpen
+                    ? "⚡ 快取秒開：偵測到資料庫異動，正在背景自動增量更新..."
+                    : $"⚡ 快取秒開：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
             }
             else if (tree.IsIncrementalResult)
             {
@@ -382,6 +373,11 @@ public partial class IncaLauncherDialog : Window
             else
             {
                 finalStatus = $"✅ 掃描完成：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
+            }
+
+            if (usedFastCache && triggerBgDeltaAfterOpen)
+            {
+                _ = RunBackgroundDeltaSyncAsync(activeDb, existingCache!, cachePath, ct);
             }
         }
         catch (Exception ex)
@@ -393,6 +389,149 @@ public partial class IncaLauncherDialog : Window
         {
             SetBusy(false, string.IsNullOrEmpty(finalStatus) ? StatusText.Text : finalStatus);
         }
+    }
+
+    private void ApplyTreeInfoToUi(IncaComTarget.IncaDatabaseTreeInfo tree, bool resetSelection)
+    {
+        var expanded = resetSelection ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : CollectExpandedFolders(_fullTreeRoots);
+
+        _treeInfo = tree;
+        _loadedProjectDatasets.Clear();
+        _resolvedFolderBindings.Clear();
+        foreach (var p in tree.Projects)
+        {
+            if (p.Datasets.Count > 0)
+                _loadedProjectDatasets.Add($"{p.FolderPath}|{p.Name}");
+        }
+        foreach (var ex in tree.Experiments)
+        {
+            if (ex.BindingResolved && !string.IsNullOrWhiteSpace(ex.FolderPath))
+                _resolvedFolderBindings.Add(ex.FolderPath.Trim('\\', '/'));
+        }
+
+        _fullTreeRoots = BuildFolderHierarchy(tree);
+        if (expanded.Count > 0)
+            RestoreExpandedFolders(_fullTreeRoots, expanded);
+
+        ApplyTreeFilter();
+
+        if (resetSelection)
+        {
+            ProjectCombo.ItemsSource = null;
+            DatasetList.ItemsSource = null;
+        }
+    }
+
+    private void ApplyPartialMruUpdate(
+        List<IncaComTarget.IncaExperimentEntry> mruExps,
+        List<IncaComTarget.IncaProjectEntry> mruProjs)
+    {
+        if (_treeInfo == null || (mruExps.Count == 0 && mruProjs.Count == 0))
+            return;
+
+        var mruFoldersSet = new HashSet<string>(
+            mruExps.Select(e => (e.FolderPath ?? string.Empty).Trim().Trim('\\', '/'))
+                   .Concat(mruProjs.Select(p => (p.FolderPath ?? string.Empty).Trim().Trim('\\', '/'))),
+            StringComparer.OrdinalIgnoreCase);
+
+        _treeInfo.Experiments.RemoveAll(e => mruFoldersSet.Contains((e.FolderPath ?? string.Empty).Trim().Trim('\\', '/')));
+        _treeInfo.Experiments.AddRange(mruExps);
+        _treeInfo.Projects.RemoveAll(p => mruFoldersSet.Contains((p.FolderPath ?? string.Empty).Trim().Trim('\\', '/')));
+        _treeInfo.Projects.AddRange(mruProjs);
+
+        ApplyTreeInfoToUi(_treeInfo, resetSelection: false);
+    }
+
+    private async Task RunBackgroundDeltaSyncAsync(
+        string activeDb,
+        IncaComTarget.IncaDatabaseTreeInfo baseCache,
+        string cachePath,
+        CancellationToken ct)
+    {
+        try
+        {
+            var updatedTree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
+                activeDb,
+                baseCache,
+                onProgress: null,
+                ct: ct,
+                mruFolders: baseCache.MruFolders,
+                onMruBatchCompleted: (mruExps, mruProjs) =>
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        ApplyPartialMruUpdate(mruExps, mruProjs);
+                    });
+                }));
+
+            if (ct.IsCancellationRequested || updatedTree == null) return;
+
+            if (updatedTree.Experiments.Count > 0 || updatedTree.Projects.Count > 0)
+            {
+                await Task.Run(() =>
+                {
+                    try { File.WriteAllText(cachePath, JsonSerializer.Serialize(updatedTree, new JsonSerializerOptions { WriteIndented = false })); }
+                    catch { }
+                });
+            }
+
+            if (ct.IsCancellationRequested) return;
+
+            if (updatedTree.DeltaUpdatedCount > 0)
+            {
+                ApplyTreeInfoToUi(updatedTree, resetSelection: false);
+                StatusText.Text = $"已自動偵測並更新 {updatedTree.DeltaUpdatedCount} 個變更項目";
+            }
+            else
+            {
+                _treeInfo = updatedTree;
+                StatusText.Text = $"⚡ 快取已同步（{updatedTree.Experiments.Count} 個項目 / {updatedTree.Projects.Count} 個 Project）";
+            }
+        }
+        catch
+        {
+            // 背景靜默比對失敗時保留既有快取畫面，不干擾使用者操作
+        }
+    }
+
+    private static HashSet<string> CollectExpandedFolders(List<CatalogTreeNode> nodes)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in nodes)
+        {
+            if (n.NodeKind == "Folder" && n.IsExpanded)
+                set.Add(n.FolderPath);
+            if (n.Children.Count > 0)
+            {
+                foreach (var sub in CollectExpandedFolders(n.Children))
+                    set.Add(sub);
+            }
+        }
+        return set;
+    }
+
+    private static void RestoreExpandedFolders(List<CatalogTreeNode> nodes, HashSet<string> expanded)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.NodeKind == "Folder" && expanded.Contains(n.FolderPath))
+                n.IsExpanded = true;
+            if (n.Children.Count > 0)
+                RestoreExpandedFolders(n.Children, expanded);
+        }
+    }
+
+    private void RecordMruFolder(string? folderPath)
+    {
+        if (_treeInfo == null || string.IsNullOrWhiteSpace(folderPath)) return;
+        string clean = folderPath.Trim().Trim('\\', '/');
+        if (string.IsNullOrEmpty(clean)) return;
+
+        _treeInfo.MruFolders.RemoveAll(f => string.Equals(f, clean, StringComparison.OrdinalIgnoreCase));
+        _treeInfo.MruFolders.Insert(0, clean);
+        if (_treeInfo.MruFolders.Count > 20)
+            _treeInfo.MruFolders.RemoveRange(20, _treeInfo.MruFolders.Count - 20);
     }
 
     private static List<CatalogTreeNode> BuildFolderHierarchy(IncaComTarget.IncaDatabaseTreeInfo tree)
@@ -553,6 +692,7 @@ public partial class IncaLauncherDialog : Window
         int selVer = Interlocked.Increment(ref _treeSelectionVersion);
         string targetFolder = (node.ExperimentEntry?.FolderPath ?? node.FolderPath ?? string.Empty).Trim().Trim('\\', '/');
         string? db = DatabaseCombo.SelectedItem as string;
+        RecordMruFolder(targetFolder);
 
         // 若此資料夾尚未執行過 OID 綁定與 Dataset 解析，於 STA 執行緒即時解析該單一資料夾 (~0.15s) 並寫回 JSON 快取
         if (!string.IsNullOrWhiteSpace(targetFolder) &&
@@ -965,6 +1105,18 @@ public partial class IncaLauncherDialog : Window
         else
             SelectedDatasetPathOrName = null;
 
+        RecordMruFolder(exp.FolderPath);
+        if (!string.IsNullOrWhiteSpace(SelectedDatabaseName) && _treeInfo != null)
+        {
+            string cachePath = GetCatalogCachePath(SelectedDatabaseName);
+            var snapshot = _treeInfo;
+            _ = Task.Run(() =>
+            {
+                try { File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false })); }
+                catch { }
+            });
+        }
+
         DialogResult = true;
         Close();
     }
@@ -974,10 +1126,144 @@ public partial class IncaLauncherDialog : Window
         _isBusy = busy;
         DatabaseCombo.IsEnabled = !busy;
         RescanBtn.IsEnabled = !busy;
+        RefreshProjectBtn.IsEnabled = !busy;
         StatusText.Text = message;
         if (busy)
             OpenAndConnectBtn.IsEnabled = false;
         else
             UpdateWorkspaceExperimentState();
+    }
+
+    private void OnCatalogTreePreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        DependencyObject? dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not TreeViewItem)
+            dep = VisualTreeHelper.GetParent(dep);
+
+        if (dep is TreeViewItem tvi)
+        {
+            tvi.IsSelected = true;
+            tvi.Focus();
+        }
+    }
+
+    private void OnCatalogTreeContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (CatalogTreeView.SelectedItem is not CatalogTreeNode node || node.NodeKind != "Folder")
+            e.Handled = true;
+    }
+
+    private async void OnRescanSingleFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (_treeInfo == null || CatalogTreeView.SelectedItem is not CatalogTreeNode folderNode || folderNode.NodeKind != "Folder")
+            return;
+
+        string folderPath = (folderNode.FolderPath ?? string.Empty).Trim().Trim('\\', '/');
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return;
+
+        string? db = DatabaseCombo.SelectedItem as string;
+        SetBusy(true, $"正在局部重新掃描資料夾「{folderPath}」...");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var resolved = await _incaTarget.RunOnStaAsync(() =>
+                _incaTarget.ResolveSingleFolderBindingsAndDatasets(db, folderPath));
+
+            _resolvedFolderBindings.Add(folderPath);
+            RecordMruFolder(folderPath);
+
+            // 局部替換快取中該資料夾的 Project 與 Experiment/Workspace 清單（支援新增與刪除同步）
+            _treeInfo.Projects.RemoveAll(p =>
+                string.Equals((p.FolderPath ?? string.Empty).Trim().Trim('\\', '/'), folderPath, StringComparison.OrdinalIgnoreCase));
+            _treeInfo.Projects.AddRange(resolved.Projects);
+            foreach (var rp in resolved.Projects)
+                _loadedProjectDatasets.Add($"{rp.FolderPath}|{rp.Name}");
+
+            _treeInfo.Experiments.RemoveAll(x =>
+                string.Equals((x.FolderPath ?? string.Empty).Trim().Trim('\\', '/'), folderPath, StringComparison.OrdinalIgnoreCase));
+            _treeInfo.Experiments.AddRange(resolved.Experiments);
+
+            _fullTreeRoots = BuildFolderHierarchy(_treeInfo);
+            ExpandFolderPathRecursive(_fullTreeRoots, folderPath);
+            ApplyTreeFilter();
+
+            if (!string.IsNullOrWhiteSpace(db))
+            {
+                string cachePath = GetCatalogCachePath(db);
+                var snapshot = _treeInfo;
+                await Task.Run(() =>
+                {
+                    try { File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false })); }
+                    catch { }
+                });
+            }
+
+            sw.Stop();
+            SetBusy(false, $"✅ 已局部重掃「{folderPath}」（{resolved.Experiments.Count} 項目 / {resolved.Projects.Count} Project，耗時 {sw.ElapsedMilliseconds} ms）");
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false, $"局部重掃失敗：{ex.Message}");
+        }
+    }
+
+    private static bool ExpandFolderPathRecursive(List<CatalogTreeNode> nodes, string targetFolderPath)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.NodeKind != "Folder") continue;
+            string nPath = (n.FolderPath ?? string.Empty).Trim().Trim('\\', '/');
+            if (string.Equals(nPath, targetFolderPath, StringComparison.OrdinalIgnoreCase))
+            {
+                n.IsExpanded = true;
+                return true;
+            }
+            if (targetFolderPath.StartsWith(nPath + "\\", StringComparison.OrdinalIgnoreCase) &&
+                ExpandFolderPathRecursive(n.Children, targetFolderPath))
+            {
+                n.IsExpanded = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async void OnRefreshProjectClick(object sender, RoutedEventArgs e)
+    {
+        if (_treeInfo == null || ProjectCombo.SelectedItem is not IncaComTarget.IncaProjectEntry proj)
+            return;
+
+        string? db = DatabaseCombo.SelectedItem as string;
+        SetBusy(true, $"正在重整 Project「{proj.Name}」的 Dataset 清單...");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var dsList = await _incaTarget.RunOnStaAsync(() =>
+                _incaTarget.FetchProjectDatasets(db, proj.FolderPath, proj.Name, proj.FullDbPath));
+
+            proj.Datasets.Clear();
+            proj.Datasets.AddRange(dsList);
+            _loadedProjectDatasets.Add($"{proj.FolderPath}|{proj.Name}");
+
+            if (!string.IsNullOrWhiteSpace(db))
+            {
+                string cachePath = GetCatalogCachePath(db);
+                var snapshot = _treeInfo;
+                await Task.Run(() =>
+                {
+                    try { File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false })); }
+                    catch { }
+                });
+            }
+
+            ApplyDatasetFilter();
+            sw.Stop();
+            SetBusy(false, $"✅ 已重整 Project「{proj.Name}」共 {dsList.Count} 個 Dataset（耗時 {sw.ElapsedMilliseconds} ms）");
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false, $"重整 Project 失敗：{ex.Message}");
+        }
     }
 }

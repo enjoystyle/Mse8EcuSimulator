@@ -1,0 +1,145 @@
+<Window x:Class="Mse8EcuSimulator.Views.IncaLauncherDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="INCA 智慧啟動器 — 選擇 Experiment 與 Dataset (MAP)"
+        Height="600" Width="940"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        Background="#F4F6F9">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 頂部：Database 選擇列 -->
+        <Border Grid.Row="0" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+            <DockPanel>
+                <TextBlock Text="INCA Database：" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <Button x:Name="RescanBtn" Content="🔄 重新掃描" DockPanel.Dock="Right" Padding="10,4" Margin="8,0,0,0" Click="OnRescanClick"/>
+                <ComboBox x:Name="DatabaseCombo" SelectionChanged="OnDatabaseSelectionChanged" Padding="6,4" FontFamily="Consolas"/>
+            </DockPanel>
+        </Border>
+
+        <!-- 中央：左側 INCA 資料庫階層樹 (TreeView) / 右側 Project + Dataset -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.25*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="1*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左側：INCA 資料夾樹狀結構 -->
+            <Border Grid.Column="0" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="1. INCA 資料庫結構樹 (選擇 Experiment / Workspace)" FontWeight="Bold" FontSize="13" Foreground="#1E293B" Margin="0,0,0,6"/>
+                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                        <TextBlock Text="過濾：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
+                        <TextBox x:Name="ExpFilterBox" TextChanged="OnExpFilterChanged" Padding="5,3" ToolTip="輸入關鍵字過濾資料夾、Experiment、Workspace 或 Project（自動展開匹配節點）"/>
+                    </DockPanel>
+                    <TreeView x:Name="CatalogTreeView"
+                              Grid.Row="2"
+                              BorderBrush="#E2E8F0"
+                              SelectedItemChanged="OnCatalogTreeSelectedItemChanged"
+                              MouseDoubleClick="OnCatalogTreeDoubleClick">
+                        <TreeView.ItemContainerStyle>
+                            <Style TargetType="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                <Setter Property="Padding" Value="2,2"/>
+                            </Style>
+                        </TreeView.ItemContainerStyle>
+                        <TreeView.ItemTemplate>
+                            <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                                <StackPanel Orientation="Horizontal" Margin="1,1">
+                                    <TextBlock Text="{Binding Icon}" FontSize="13" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding Name}" FontWeight="{Binding NameFontWeight}" FontSize="12" Foreground="#0F172A" VerticalAlignment="Center"/>
+                                    <Border Background="{Binding BadgeBg}" CornerRadius="3" Padding="4,0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                            Visibility="{Binding BadgeVisibility}">
+                                        <TextBlock Text="{Binding KindBadge}" FontSize="10" FontWeight="SemiBold" Foreground="{Binding BadgeFg}"/>
+                                    </Border>
+                                </StackPanel>
+                            </HierarchicalDataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
+                </Grid>
+            </Border>
+
+            <!-- 右側：Project 與 Dataset (MAP) -->
+            <Border Grid.Column="2" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="2. 對應 Project 與 Dataset (MAP)" FontWeight="Bold" FontSize="13" Foreground="#1E293B" Margin="0,0,0,6"/>
+                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                        <TextBlock Text="Project：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="ProjectCombo" DisplayMemberPath="Name" SelectionChanged="OnProjectSelectionChanged" Padding="5,3"/>
+                    </DockPanel>
+                    <DockPanel Grid.Row="2" Margin="0,0,0,6">
+                        <TextBlock Text="過濾：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
+                        <TextBox x:Name="DatasetFilterBox" TextChanged="OnDatasetFilterChanged" Padding="5,3" ToolTip="輸入關鍵字過濾 Dataset 名稱"/>
+                    </DockPanel>
+                    <ListBox x:Name="DatasetList" Grid.Row="3" BorderBrush="#E2E8F0">
+                        <ListBox.Resources>
+                            <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#BFDBFE"/>
+                            <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#1E3A8A"/>
+                            <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#BFDBFE"/>
+                            <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#1E3A8A"/>
+                        </ListBox.Resources>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="6,4"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="#EFF6FF"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="#BFDBFE"/>
+                                                    <Setter Property="Foreground" Value="#1E3A8A"/>
+                                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Name}" FontFamily="Consolas" FontSize="12" Padding="2,2"/>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- 底部：狀態、最小化選項與確認按鈕 -->
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                <CheckBox x:Name="MinimizeIncaCheck" Content="開啟後將 INCA 主視窗最小化" IsChecked="True" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,16,0"/>
+                <TextBlock x:Name="StatusText" Text="準備掃描 INCA 資料庫..." Foreground="#475569" VerticalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
+                <Button Content="取消" IsCancel="True" Width="88" Padding="8,6" Margin="0,0,8,0"/>
+                <Button x:Name="OpenAndConnectBtn" Content="🚀 開啟並連線" IsDefault="True" Click="OnOpenAndConnectClick"
+                        Padding="14,6" Background="#2563EB" Foreground="White" FontWeight="Bold" BorderThickness="0"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

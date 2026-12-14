@@ -1,0 +1,885 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Mse8EcuSimulator.Targets;
+
+namespace Mse8EcuSimulator.Views;
+
+public partial class IncaLauncherDialog : Window
+{
+    public sealed class CatalogTreeNode
+    {
+        public string Name { get; set; } = string.Empty;
+        public string FolderPath { get; set; } = string.Empty;
+        public string FullDbPath { get; set; } = string.Empty;
+        public string NodeKind { get; set; } = "Folder"; // Folder | Experiment | Workspace | Project
+        public bool IsExpanded { get; set; }
+        public IncaComTarget.IncaExperimentEntry? ExperimentEntry { get; set; }
+        public IncaComTarget.IncaProjectEntry? ProjectEntry { get; set; }
+        public List<CatalogTreeNode> Children { get; set; } = new();
+
+        public string Icon => NodeKind switch
+        {
+            "Experiment" => "🧪",
+            "Workspace" => "🖥",
+            "Project" => "📦",
+            _ => "📁"
+        };
+
+        public string KindBadge => NodeKind == "Folder" ? string.Empty : NodeKind;
+
+        public Visibility BadgeVisibility => NodeKind == "Folder" ? Visibility.Collapsed : Visibility.Visible;
+
+        public FontWeight NameFontWeight => NodeKind == "Folder" ? FontWeights.SemiBold : FontWeights.Normal;
+
+        public string BadgeBg => NodeKind switch
+        {
+            "Experiment" => "#DCFCE7",
+            "Workspace" => "#E0F2FE",
+            "Project" => "#FEF3C7",
+            _ => "Transparent"
+        };
+
+        public string BadgeFg => NodeKind switch
+        {
+            "Experiment" => "#166534",
+            "Workspace" => "#0369A1",
+            "Project" => "#92400E",
+            _ => "Transparent"
+        };
+    }
+
+    private readonly IncaComTarget _incaTarget;
+    private IncaComTarget.IncaDatabaseTreeInfo? _treeInfo;
+    private List<CatalogTreeNode> _fullTreeRoots = new();
+    private bool _suppressDbSelectionChanged;
+    private CancellationTokenSource? _scanCts;
+    private readonly HashSet<string> _loadedProjectDatasets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _resolvedFolderBindings = new(StringComparer.OrdinalIgnoreCase);
+    private int _treeSelectionVersion;
+    private string? _pendingDefaultDatasetName;
+    private string? _activeNodeBoundProject;
+    private string? _activeNodeBoundDataset;
+
+    public string? SelectedDatabaseName { get; private set; }
+    public string? SelectedExperimentPathOrName { get; private set; }
+    public string? SelectedExperimentFolderPath { get; private set; }
+    public string? SelectedExperimentName { get; private set; }
+    public string? SelectedDatasetPathOrName { get; private set; }
+    public bool MinimizeIncaWindow => MinimizeIncaCheck.IsChecked == true;
+
+    public IncaLauncherDialog(IncaComTarget incaTarget)
+    {
+        InitializeComponent();
+        _incaTarget = incaTarget;
+        Loaded += OnDialogLoaded;
+        Closed += (_, _) =>
+        {
+            var cts = _scanCts;
+            _scanCts = null;
+            try { cts?.Cancel(); cts?.Dispose(); } catch { }
+        };
+    }
+
+    private async void OnDialogLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnDialogLoaded;
+        await InitializeAndScanAsync(targetDb: null, forceRescan: false);
+    }
+
+    private async void OnRescanClick(object sender, RoutedEventArgs e)
+    {
+        string? db = DatabaseCombo.SelectedItem as string;
+        await InitializeAndScanAsync(targetDb: db, forceRescan: true);
+    }
+
+    private async void OnDatabaseSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressDbSelectionChanged) return;
+        if (DatabaseCombo.SelectedItem is string db && !string.IsNullOrWhiteSpace(db))
+        {
+            await InitializeAndScanAsync(targetDb: db, forceRescan: false);
+        }
+    }
+
+    internal static string GetCatalogCachePath(string dbName)
+    {
+        string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
+        Directory.CreateDirectory(dir);
+        string normalized = (dbName ?? string.Empty).Trim().ToLowerInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        string dbHash = Convert.ToHexString(hash)[..12];
+        return Path.Combine(dir, $"IncaCatalogCache_{dbHash}.json");
+    }
+
+    private sealed record WorkspaceBindingRecord(string ProjectName, string DatasetName, DateTime UpdatedAtUtc);
+
+    internal static string GetBindingHistoryPath()
+    {
+        string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "WorkspaceBindingHistory.json");
+    }
+
+    private static Dictionary<string, WorkspaceBindingRecord> LoadBindingHistory()
+    {
+        try
+        {
+            string path = GetBindingHistoryPath();
+            if (!File.Exists(path)) return new Dictionary<string, WorkspaceBindingRecord>(StringComparer.OrdinalIgnoreCase);
+            return JsonSerializer.Deserialize<Dictionary<string, WorkspaceBindingRecord>>(File.ReadAllText(path))
+                   ?? new Dictionary<string, WorkspaceBindingRecord>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return new Dictionary<string, WorkspaceBindingRecord>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    internal static void RememberWorkspaceBindingInCache(
+        string? dbName,
+        string? folderPath,
+        string? itemName,
+        string? openedExpName,
+        string? projectName,
+        string? datasetName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+            return;
+
+        try
+        {
+            // 1. 更新永久記憶檔 WorkspaceBindingHistory.json
+            var history = LoadBindingHistory();
+            var rec = new WorkspaceBindingRecord(projectName, datasetName ?? string.Empty, DateTime.UtcNow);
+            if (!string.IsNullOrWhiteSpace(itemName))
+            {
+                if (!string.IsNullOrWhiteSpace(dbName))
+                    history[$"{dbName.Trim()}|{folderPath ?? ""}|{itemName}"] = rec;
+                history[$"{folderPath ?? ""}|{itemName}"] = rec;
+            }
+            if (!string.IsNullOrWhiteSpace(openedExpName))
+            {
+                if (!string.IsNullOrWhiteSpace(dbName))
+                    history[$"{dbName.Trim()}|{folderPath ?? ""}|{openedExpName}"] = rec;
+                history[$"{folderPath ?? ""}|{openedExpName}"] = rec;
+            }
+            File.WriteAllText(GetBindingHistoryPath(), JsonSerializer.Serialize(history, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+
+        if (string.IsNullOrWhiteSpace(dbName))
+            return;
+
+        try
+        {
+            string cachePath = GetCatalogCachePath(dbName);
+            if (!File.Exists(cachePath)) return;
+
+            var tree = JsonSerializer.Deserialize<IncaComTarget.IncaDatabaseTreeInfo>(File.ReadAllText(cachePath));
+            if (tree == null || tree.Experiments.Count == 0) return;
+
+            bool updated = false;
+            for (int i = 0; i < tree.Experiments.Count; i++)
+            {
+                var e = tree.Experiments[i];
+                bool matchItem = !string.IsNullOrWhiteSpace(itemName) &&
+                                 string.Equals(e.Name, itemName, StringComparison.OrdinalIgnoreCase) &&
+                                 (string.IsNullOrWhiteSpace(folderPath) || string.Equals(e.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase));
+                bool matchExp = !string.IsNullOrWhiteSpace(openedExpName) &&
+                                string.Equals(e.Name, openedExpName, StringComparison.OrdinalIgnoreCase) &&
+                                (string.IsNullOrWhiteSpace(folderPath) || string.Equals(e.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase));
+
+                if (matchItem || matchExp)
+                {
+                    tree.Experiments[i] = e with
+                    {
+                        DefaultProjectName = projectName,
+                        DefaultDatasetName = datasetName ?? e.DefaultDatasetName
+                    };
+                    updated = true;
+                }
+            }
+
+            if (updated)
+            {
+                if (!string.IsNullOrWhiteSpace(tree.CurrentDatabaseName))
+                {
+                    // 同步更新目錄指紋，避免連線寫回後下次開啟誤判指紋過期
+                    try
+                    {
+                        var dummyTarget = new IncaComTarget(new Models.CalibrationData());
+                        string fp = dummyTarget.ComputeDatabaseDirectoryFingerprint(tree.CurrentDatabaseName);
+                        if (!string.IsNullOrWhiteSpace(fp))
+                            tree.DirectoryFingerprint = fp;
+                        dummyTarget.Dispose();
+                    }
+                    catch { }
+                }
+                File.WriteAllText(cachePath, JsonSerializer.Serialize(tree, new JsonSerializerOptions { WriteIndented = false }));
+            }
+        }
+        catch { }
+    }
+
+    private async Task InitializeAndScanAsync(string? targetDb, bool forceRescan)
+    {
+        var prevCts = _scanCts;
+        _scanCts = new CancellationTokenSource();
+        var ct = _scanCts.Token;
+        try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { }
+
+        SetBusy(true, "正在取得 INCA Database 清單...");
+        string finalStatus = string.Empty;
+        try
+        {
+            // 1. 快速取得目前 DB 與所有本機 DB 清單並立即填入下拉選單
+            var dbInfo = await _incaTarget.RunOnStaAsync(() => _incaTarget.GetIncaDatabaseList());
+            if (ct.IsCancellationRequested) return;
+
+            string activeDb = !string.IsNullOrWhiteSpace(targetDb)
+                ? targetDb
+                : (!string.IsNullOrWhiteSpace(dbInfo.CurrentDatabaseName)
+                    ? dbInfo.CurrentDatabaseName
+                    : (dbInfo.Databases.FirstOrDefault() ?? string.Empty));
+
+            _suppressDbSelectionChanged = true;
+            try
+            {
+                DatabaseCombo.ItemsSource = dbInfo.Databases;
+                if (!string.IsNullOrWhiteSpace(activeDb))
+                    DatabaseCombo.SelectedItem = dbInfo.Databases.FirstOrDefault(d => string.Equals(d, activeDb, StringComparison.OrdinalIgnoreCase)) ?? activeDb;
+                else if (dbInfo.Databases.Count > 0)
+                    DatabaseCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressDbSelectionChanged = false;
+            }
+
+            // 2. 三層增量差異掃描 (Delta Scan)：
+            //    第一層：檢查 IncaCatalogCache_<DBHash>.json 是否存在且 OS DirectoryFingerprint 未變更 -> 0.05s 快取秒開
+            //    第二層：若目錄指紋變更或使用者點擊「重新掃描」 -> 執行增量 COM 差異比對，僅更新變動節點
+            string cachePath = GetCatalogCachePath(activeDb);
+            string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb));
+
+            IncaComTarget.IncaDatabaseTreeInfo? existingCache = null;
+            if (File.Exists(cachePath))
+            {
+                existingCache = await Task.Run(() =>
+                {
+                    try { return JsonSerializer.Deserialize<IncaComTarget.IncaDatabaseTreeInfo>(File.ReadAllText(cachePath)); }
+                    catch { return null; }
+                });
+            }
+
+            bool cacheValidSchema = existingCache != null &&
+                                    existingCache.CacheSchemaVersion >= 6 &&
+                                    (existingCache.Experiments.Count > 0 || existingCache.Projects.Count > 0);
+
+            bool fingerprintUnchanged = cacheValidSchema &&
+                                        !string.IsNullOrWhiteSpace(existingCache!.DirectoryFingerprint) &&
+                                        !string.IsNullOrWhiteSpace(currentFingerprint) &&
+                                        string.Equals(existingCache.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal);
+
+            IncaComTarget.IncaDatabaseTreeInfo? tree = null;
+            bool usedFastCache = false;
+
+            if (!forceRescan && fingerprintUnchanged)
+            {
+                tree = existingCache;
+                usedFastCache = true;
+            }
+            else
+            {
+                IncaComTarget.IncaDatabaseTreeInfo? deltaBase = cacheValidSchema ? existingCache : null;
+                bool autoDeltaByFingerprint = !forceRescan && cacheValidSchema && !fingerprintUnchanged;
+
+                StatusText.Text = autoDeltaByFingerprint
+                    ? "偵測到資料庫變更，正在增量更新..."
+                    : (deltaBase != null
+                        ? "正在執行增量差異掃描 (比對變更項目)..."
+                        : "正在首次掃描 INCA 資料庫結構與預設綁定...");
+
+                string progressPrefix = autoDeltaByFingerprint
+                    ? "偵測到資料庫變更，正在增量更新"
+                    : (deltaBase != null ? "正在增量比對資料夾" : "正在掃描資料夾");
+
+                tree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
+                    activeDb,
+                    deltaBase,
+                    (done, total, expCnt, projCnt) =>
+                    {
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            StatusText.Text = $"{progressPrefix} {done}/{total}（已掃描 {expCnt} 個項目 / {projCnt} 個 Project）...";
+                        });
+                    },
+                    ct));
+
+                if (ct.IsCancellationRequested) return;
+
+                if (tree.Experiments.Count > 0 || tree.Projects.Count > 0)
+                {
+                    var snapshot = tree;
+                    await Task.Run(() =>
+                    {
+                        try
+                        {
+                            File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false }));
+                        }
+                        catch { }
+                    });
+                }
+            }
+
+            if (ct.IsCancellationRequested || tree == null) return;
+
+            _treeInfo = tree;
+            _loadedProjectDatasets.Clear();
+            _resolvedFolderBindings.Clear();
+            foreach (var p in tree.Projects)
+            {
+                if (p.Datasets.Count > 0)
+                    _loadedProjectDatasets.Add($"{p.FolderPath}|{p.Name}");
+            }
+            foreach (var ex in tree.Experiments)
+            {
+                if (ex.BindingResolved && !string.IsNullOrWhiteSpace(ex.FolderPath))
+                    _resolvedFolderBindings.Add(ex.FolderPath.Trim('\\', '/'));
+            }
+            _fullTreeRoots = BuildFolderHierarchy(tree);
+            ApplyTreeFilter();
+
+            // 右側 Project 下拉選單依左側選取節點目錄動態篩選，不預先填入全資料庫 Project
+            ProjectCombo.ItemsSource = null;
+            DatasetList.ItemsSource = null;
+
+            if (usedFastCache)
+            {
+                finalStatus = $"⚡ 快取秒開：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
+            }
+            else if (tree.IsIncrementalResult)
+            {
+                finalStatus = $"增量掃描完成：僅更新 {tree.DeltaUpdatedCount} 個變更項目（共 {tree.Experiments.Count} 個項目 / {tree.Projects.Count} 個 Project）";
+            }
+            else
+            {
+                finalStatus = $"✅ 掃描完成：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
+            }
+        }
+        catch (Exception ex)
+        {
+            finalStatus = $"掃描失敗：{ex.Message}";
+            MessageBox.Show($"掃描 INCA 資料庫失敗：\n{ex.Message}", "INCA 啟動器", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            SetBusy(false, string.IsNullOrEmpty(finalStatus) ? StatusText.Text : finalStatus);
+        }
+    }
+
+    private static List<CatalogTreeNode> BuildFolderHierarchy(IncaComTarget.IncaDatabaseTreeInfo tree)
+    {
+        var roots = new List<CatalogTreeNode>();
+        var folderMap = new Dictionary<string, CatalogTreeNode>(StringComparer.OrdinalIgnoreCase);
+
+        CatalogTreeNode EnsureFolderNode(string folderPath)
+        {
+            string normalized = (folderPath ?? string.Empty).Trim().Trim('\\', '/');
+            if (string.IsNullOrEmpty(normalized))
+                normalized = "Root";
+
+            if (folderMap.TryGetValue(normalized, out var existing))
+                return existing;
+
+            string[] parts = normalized.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            CatalogTreeNode? parent = null;
+            string runningPath = string.Empty;
+
+            foreach (string part in parts)
+            {
+                runningPath = string.IsNullOrEmpty(runningPath) ? part : $"{runningPath}\\{part}";
+                if (!folderMap.TryGetValue(runningPath, out var node))
+                {
+                    node = new CatalogTreeNode
+                    {
+                        Name = part,
+                        FolderPath = runningPath,
+                        FullDbPath = runningPath,
+                        NodeKind = "Folder",
+                        IsExpanded = false
+                    };
+                    folderMap[runningPath] = node;
+                    if (parent == null) roots.Add(node);
+                    else parent.Children.Add(node);
+                }
+                parent = node;
+            }
+
+            return parent!;
+        }
+
+        foreach (var exp in tree.Experiments)
+        {
+            var folder = EnsureFolderNode(exp.FolderPath);
+            folder.Children.Add(new CatalogTreeNode
+            {
+                Name = exp.Name,
+                FolderPath = exp.FolderPath,
+                FullDbPath = exp.FullDbPath,
+                NodeKind = string.Equals(exp.ItemKind, "Workspace", StringComparison.OrdinalIgnoreCase) ? "Workspace" : "Experiment",
+                ExperimentEntry = exp
+            });
+        }
+
+        static int KindOrder(string kind) => kind switch
+        {
+            "Folder" => 0,
+            "Experiment" => 1,
+            "Workspace" => 2,
+            "Project" => 3,
+            _ => 4
+        };
+
+        static void SortRecursive(List<CatalogTreeNode> nodes)
+        {
+            nodes.Sort((a, b) =>
+            {
+                int k = KindOrder(a.NodeKind).CompareTo(KindOrder(b.NodeKind));
+                return k != 0 ? k : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+            });
+            foreach (var n in nodes)
+                if (n.Children.Count > 0) SortRecursive(n.Children);
+        }
+
+        SortRecursive(roots);
+        return roots;
+    }
+
+    private void OnExpFilterChanged(object sender, TextChangedEventArgs e) => ApplyTreeFilter();
+
+    private void ApplyTreeFilter()
+    {
+        string q = (ExpFilterBox.Text ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(q))
+        {
+            CatalogTreeView.ItemsSource = _fullTreeRoots;
+            return;
+        }
+
+        var filteredRoots = new List<CatalogTreeNode>();
+        foreach (var root in _fullTreeRoots)
+        {
+            var matched = FilterNodeRecursive(root, q);
+            if (matched != null)
+                filteredRoots.Add(matched);
+        }
+        CatalogTreeView.ItemsSource = filteredRoots;
+    }
+
+    private static CatalogTreeNode? FilterNodeRecursive(CatalogTreeNode node, string query)
+    {
+        bool selfMatches =
+            node.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            node.FolderPath.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+        if (node.NodeKind != "Folder")
+            return selfMatches ? CloneNode(node, isExpanded: false) : null;
+
+        var matchedChildren = new List<CatalogTreeNode>();
+        foreach (var child in node.Children)
+        {
+            if (selfMatches)
+            {
+                matchedChildren.Add(CloneSubtree(child, expandFolders: false));
+            }
+            else
+            {
+                var sub = FilterNodeRecursive(child, query);
+                if (sub != null)
+                    matchedChildren.Add(sub);
+            }
+        }
+
+        if (!selfMatches && matchedChildren.Count == 0)
+            return null;
+
+        var copy = CloneNode(node, isExpanded: matchedChildren.Count > 0);
+        copy.Children.AddRange(matchedChildren);
+        return copy;
+    }
+
+    private static CatalogTreeNode CloneNode(CatalogTreeNode src, bool isExpanded) => new()
+    {
+        Name = src.Name,
+        FolderPath = src.FolderPath,
+        FullDbPath = src.FullDbPath,
+        NodeKind = src.NodeKind,
+        IsExpanded = isExpanded,
+        ExperimentEntry = src.ExperimentEntry,
+        ProjectEntry = src.ProjectEntry
+    };
+
+    private static CatalogTreeNode CloneSubtree(CatalogTreeNode src, bool expandFolders)
+    {
+        var copy = CloneNode(src, expandFolders && src.NodeKind == "Folder");
+        foreach (var ch in src.Children)
+            copy.Children.Add(CloneSubtree(ch, expandFolders));
+        return copy;
+    }
+
+    private async void OnCatalogTreeSelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (_treeInfo == null || e.NewValue is not CatalogTreeNode node)
+            return;
+
+        int selVer = Interlocked.Increment(ref _treeSelectionVersion);
+        string targetFolder = (node.ExperimentEntry?.FolderPath ?? node.FolderPath ?? string.Empty).Trim().Trim('\\', '/');
+        string? db = DatabaseCombo.SelectedItem as string;
+
+        // 若此資料夾尚未執行過 OID 綁定與 Dataset 解析，於 STA 執行緒即時解析該單一資料夾 (~0.15s) 並寫回 JSON 快取
+        if (!string.IsNullOrWhiteSpace(targetFolder) &&
+            node.ExperimentEntry is { BindingResolved: false } &&
+            !_resolvedFolderBindings.Contains(targetFolder))
+        {
+            StatusText.Text = $"正在解析「{targetFolder}」Workspace 預設綁定與 Dataset 清單...";
+            try
+            {
+                var resolved = await _incaTarget.RunOnStaAsync(() =>
+                    _incaTarget.ResolveSingleFolderBindingsAndDatasets(db, targetFolder));
+
+                if (_treeInfo != null)
+                {
+                    _resolvedFolderBindings.Add(targetFolder);
+                    MergeResolvedFolderIntoTree(_treeInfo, targetFolder, resolved.Projects, resolved.Experiments);
+
+                    // 同步更新目前選取節點與樹狀結構中的 ExperimentEntry 參考
+                    var updatedEntry = _treeInfo.Experiments.FirstOrDefault(x =>
+                        string.Equals(x.FolderPath.Trim('\\', '/'), targetFolder, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(x.Name, node.Name, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(x.ItemKind, node.NodeKind, StringComparison.OrdinalIgnoreCase));
+                    if (updatedEntry != null)
+                        node.ExperimentEntry = updatedEntry;
+
+                    UpdateTreeNodesForFolder(_fullTreeRoots, targetFolder, _treeInfo.Experiments);
+
+                    if (!string.IsNullOrWhiteSpace(db))
+                    {
+                        var snapshot = _treeInfo;
+                        string cachePath = GetCatalogCachePath(db);
+                        _ = Task.Run(() =>
+                        {
+                            try
+                            {
+                                string fp = _incaTarget.ComputeDatabaseDirectoryFingerprint(db);
+                                if (!string.IsNullOrWhiteSpace(fp))
+                                    snapshot.DirectoryFingerprint = fp;
+                                File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false }));
+                            }
+                            catch { }
+                        });
+                    }
+                }
+            }
+            catch { }
+
+            if (selVer != _treeSelectionVersion || _treeInfo == null)
+                return;
+        }
+
+        var localProjects = FindProjectsInFolderOrParent(_treeInfo.Projects, targetFolder);
+
+        string? defProj = node.ExperimentEntry?.DefaultProjectName;
+        string? defDs = node.ExperimentEntry?.DefaultDatasetName;
+
+        // 第三層優先：從 WorkspaceBindingHistory.json 讀取連線後校準紀錄
+        if (node.ExperimentEntry != null)
+        {
+            var history = LoadBindingHistory();
+            WorkspaceBindingRecord? rec = null;
+            if (!string.IsNullOrWhiteSpace(db))
+                history.TryGetValue($"{db.Trim()}|{targetFolder}|{node.ExperimentEntry.Name}", out rec);
+            if (rec == null)
+                history.TryGetValue($"{targetFolder}|{node.ExperimentEntry.Name}", out rec);
+
+            if (rec != null && !string.IsNullOrWhiteSpace(rec.ProjectName))
+            {
+                defProj = rec.ProjectName;
+                if (!string.IsNullOrWhiteSpace(rec.DatasetName))
+                    defDs = rec.DatasetName;
+            }
+        }
+
+        _pendingDefaultDatasetName = defDs;
+        _activeNodeBoundProject = node.ExperimentEntry != null ? defProj : null;
+        _activeNodeBoundDataset = node.ExperimentEntry != null ? defDs : null;
+
+        ProjectCombo.ItemsSource = localProjects;
+        if (localProjects.Count > 0)
+        {
+            IncaComTarget.IncaProjectEntry? matchedProj = null;
+            if (!string.IsNullOrWhiteSpace(defProj))
+            {
+                matchedProj = localProjects.FirstOrDefault(p =>
+                    string.Equals(p.Name, defProj, StringComparison.OrdinalIgnoreCase));
+            }
+            if (matchedProj == null && node.ExperimentEntry != null)
+            {
+                // 尚無綁定紀錄時，比對同資料夾下名稱最接近的 Project
+                string expName = node.ExperimentEntry.Name;
+                matchedProj = localProjects.FirstOrDefault(p =>
+                    expName.Contains(p.Name, StringComparison.OrdinalIgnoreCase) ||
+                    targetFolder.Contains(p.Name, StringComparison.OrdinalIgnoreCase));
+            }
+            var targetProj = matchedProj ?? localProjects[0];
+
+            // 若選中同一個 Project，不會觸發 SelectionChanged，仍需依新 Experiment 的 DefaultDatasetName 預選
+            if (ReferenceEquals(ProjectCombo.SelectedItem, targetProj))
+                ApplyDatasetFilter();
+            else
+                ProjectCombo.SelectedItem = targetProj;
+        }
+        else
+        {
+            DatasetList.ItemsSource = null;
+            StatusText.Text = $"目錄「{targetFolder}」底下無對應 Project";
+        }
+    }
+
+    private void MergeResolvedFolderIntoTree(
+        IncaComTarget.IncaDatabaseTreeInfo tree,
+        string cleanFolder,
+        List<IncaComTarget.IncaProjectEntry> resolvedProjects,
+        List<IncaComTarget.IncaExperimentEntry> resolvedExperiments)
+    {
+        foreach (var rp in resolvedProjects)
+        {
+            var existing = tree.Projects.FirstOrDefault(p =>
+                string.Equals(p.FolderPath.Trim('\\', '/'), cleanFolder, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(p.Name, rp.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing != null && rp.Datasets.Count > 0)
+            {
+                existing.Datasets.Clear();
+                existing.Datasets.AddRange(rp.Datasets);
+                _loadedProjectDatasets.Add($"{existing.FolderPath}|{existing.Name}");
+            }
+        }
+
+        for (int i = 0; i < tree.Experiments.Count; i++)
+        {
+            var ex = tree.Experiments[i];
+            if (!string.Equals(ex.FolderPath.Trim('\\', '/'), cleanFolder, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var match = resolvedExperiments.FirstOrDefault(r =>
+                string.Equals(r.Name, ex.Name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(r.ItemKind, ex.ItemKind, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+                tree.Experiments[i] = match;
+        }
+    }
+
+    private static void UpdateTreeNodesForFolder(
+        List<CatalogTreeNode> nodes,
+        string cleanFolder,
+        List<IncaComTarget.IncaExperimentEntry> experiments)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.ExperimentEntry != null &&
+                string.Equals(n.FolderPath.Trim('\\', '/'), cleanFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                var match = experiments.FirstOrDefault(e =>
+                    string.Equals(e.FolderPath.Trim('\\', '/'), cleanFolder, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(e.Name, n.Name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(e.ItemKind, n.NodeKind, StringComparison.OrdinalIgnoreCase));
+                if (match != null)
+                    n.ExperimentEntry = match;
+            }
+            if (n.Children.Count > 0)
+                UpdateTreeNodesForFolder(n.Children, cleanFolder, experiments);
+        }
+    }
+
+    private static List<IncaComTarget.IncaProjectEntry> FindProjectsInFolderOrParent(
+        List<IncaComTarget.IncaProjectEntry> allProjects,
+        string? folderPath)
+    {
+        if (allProjects.Count == 0)
+            return new List<IncaComTarget.IncaProjectEntry>();
+
+        // 1. 只篩選與該節點完全相同 FolderPath 底下的 Project；若無才往上一層父資料夾尋找
+        string current = (folderPath ?? string.Empty).Trim().Trim('\\', '/');
+        while (!string.IsNullOrEmpty(current))
+        {
+            var matches = allProjects
+                .Where(p => string.Equals((p.FolderPath ?? string.Empty).Trim().Trim('\\', '/'), current, StringComparison.OrdinalIgnoreCase))
+                .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (matches.Count > 0)
+                return matches;
+
+            int sep = current.LastIndexOfAny(new[] { '\\', '/' });
+            if (sep <= 0) break;
+            current = current[..sep];
+        }
+
+        return new List<IncaComTarget.IncaProjectEntry>();
+    }
+
+    private void OnCatalogTreeDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (CatalogTreeView.SelectedItem is CatalogTreeNode node && node.ExperimentEntry != null)
+            OnOpenAndConnectClick(sender, e);
+    }
+
+    private async void OnProjectSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ProjectCombo.SelectedItem is not IncaComTarget.IncaProjectEntry proj)
+        {
+            DatasetList.ItemsSource = null;
+            return;
+        }
+
+        string projKey = $"{proj.FolderPath}|{proj.Name}";
+        if (proj.Datasets.Count == 0 && !_loadedProjectDatasets.Contains(projKey))
+        {
+            string? db = DatabaseCombo.SelectedItem as string;
+            StatusText.Text = $"正在讀取 {proj.Name} 的 Dataset (MAP) 清單...";
+            try
+            {
+                var dsList = await _incaTarget.RunOnStaAsync(() =>
+                    _incaTarget.FetchProjectDatasets(db, proj.FolderPath, proj.Name, proj.FullDbPath));
+                proj.Datasets.Clear();
+                proj.Datasets.AddRange(dsList);
+                if (dsList.Count > 0)
+                    _loadedProjectDatasets.Add(projKey);
+            }
+            catch (Exception ex)
+            {
+                StatusText.Text = $"讀取 Dataset 失敗：{ex.Message}";
+            }
+        }
+
+        ApplyDatasetFilter();
+    }
+
+    private void OnDatasetFilterChanged(object sender, TextChangedEventArgs e) => ApplyDatasetFilter();
+
+    private void ApplyDatasetFilter()
+    {
+        if (ProjectCombo.SelectedItem is not IncaComTarget.IncaProjectEntry proj)
+        {
+            DatasetList.ItemsSource = null;
+            return;
+        }
+
+        string q = (DatasetFilterBox.Text ?? string.Empty).Trim();
+        var list = new List<IncaComTarget.IncaDatasetEntry>
+        {
+            new("(沿用 Workspace / Experiment 目前 Dataset)", string.Empty)
+        };
+
+        var matches = string.IsNullOrEmpty(q)
+            ? proj.Datasets
+            : proj.Datasets.Where(d => d.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        list.AddRange(matches);
+
+        DatasetList.ItemsSource = list;
+
+        IncaComTarget.IncaDatasetEntry selected = list[0];
+        int selectedIdx = 0;
+        if (!string.IsNullOrWhiteSpace(_pendingDefaultDatasetName))
+        {
+            string defDs = _pendingDefaultDatasetName.Trim();
+            for (int i = 1; i < list.Count; i++)
+            {
+                var d = list[i];
+                if (string.Equals(d.Name, defDs, StringComparison.OrdinalIgnoreCase) ||
+                    d.Name.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase) ||
+                    d.Name.EndsWith("/" + defDs, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(d.FullDbPath, defDs, StringComparison.OrdinalIgnoreCase) ||
+                    d.FullDbPath.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase))
+                {
+                    selected = d;
+                    selectedIdx = i;
+                    break;
+                }
+            }
+        }
+
+        DatasetList.SelectedIndex = selectedIdx;
+        DatasetList.SelectedItem = selected;
+
+        if (!string.IsNullOrWhiteSpace(_activeNodeBoundProject) &&
+            string.Equals(proj.Name, _activeNodeBoundProject, StringComparison.OrdinalIgnoreCase))
+        {
+            string dsDisplay = !string.IsNullOrWhiteSpace(_activeNodeBoundDataset)
+                ? _activeNodeBoundDataset
+                : "(沿用目前 Dataset)";
+            StatusText.Text = $"目前 Workspace 綁定：{_activeNodeBoundProject} / {dsDisplay}";
+        }
+        else
+        {
+            StatusText.Text = $"Project「{proj.Name}」共 {proj.Datasets.Count} 個 Dataset";
+        }
+
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (DatasetList.Items.Contains(selected))
+            {
+                DatasetList.SelectedItem = selected;
+                DatasetList.ScrollIntoView(selected);
+            }
+            else if (DatasetList.Items.Count > 0)
+            {
+                DatasetList.SelectedIndex = 0;
+            }
+        });
+    }
+
+    private void OnOpenAndConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (CatalogTreeView.SelectedItem is not CatalogTreeNode node || node.ExperimentEntry == null)
+        {
+            MessageBox.Show("請先在左側結構樹選擇一個 Experiment 或 Workspace 節點。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var exp = node.ExperimentEntry;
+        SelectedDatabaseName = DatabaseCombo.SelectedItem as string;
+        SelectedExperimentPathOrName = string.IsNullOrWhiteSpace(exp.FullDbPath) ? exp.Name : exp.FullDbPath;
+        SelectedExperimentFolderPath = exp.FolderPath;
+        SelectedExperimentName = exp.Name;
+
+        if (DatasetList.SelectedItem is IncaComTarget.IncaDatasetEntry ds && !string.IsNullOrWhiteSpace(ds.FullDbPath))
+            SelectedDatasetPathOrName = ds.FullDbPath;
+        else
+            SelectedDatasetPathOrName = null;
+
+        DialogResult = true;
+        Close();
+    }
+
+    private void SetBusy(bool busy, string message)
+    {
+        DatabaseCombo.IsEnabled = !busy;
+        RescanBtn.IsEnabled = !busy;
+        OpenAndConnectBtn.IsEnabled = !busy;
+        StatusText.Text = message;
+    }
+}

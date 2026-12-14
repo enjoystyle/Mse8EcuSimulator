@@ -99,6 +99,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             {
                 _incaPollTimer?.Stop();
                 IsIncaConnected = false;
+                IsConnectingInca = false;
+                _isEnumeratingInca = false;
+                ConnectProgressValue = 0;
+                ConnectProgressText = string.Empty;
+                ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
                 EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
                 StatusMessage = $"⚠️ {msg}";
                 IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
@@ -242,14 +247,109 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         try
         {
             ConnectProgressValue = 15;
-            ConnectProgressText = "正在連線至開啟中的 INCA Experiment...";
+            ConnectProgressText = "正在檢查 INCA 狀態並連線至 Experiment...";
             await Task.Yield();
 
             try
             {
-                string connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                bool hasOpened = await _incaTarget.RunOnStaAsync(() => _incaTarget.HasOpenedExperiment());
+                string connMsg;
+                string? launchedDb = null;
+                string? launchedFolder = null;
+                string? launchedItemName = null;
+                if (hasOpened || App.AutoDiagSeconds > 0 || !string.IsNullOrWhiteSpace(App.VerifyMapQuery))
+                {
+                    connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                }
+                else
+                {
+                    // 未開啟 INCA 或未開啟 Experiment：先關閉主畫面進度條，再彈出確認提示
+                    IsConnectingInca = false;
+                    ConnectProgressValue = 0;
+                    ConnectProgressText = string.Empty;
+                    ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
+
+                    var ask = MessageBox.Show(
+                        "目前尚未開啟 INCA Experiment，是否要啟動／喚起 INCA 並開啟專案挑選器？",
+                        "連線 INCA",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Question);
+                    if (ask != MessageBoxResult.Yes)
+                    {
+                        IsIncaConnected = false;
+                        StatusMessage = "已取消開啟 INCA。";
+                        return;
+                    }
+
+                    var launcher = new Views.IncaLauncherDialog(_incaTarget)
+                    {
+                        Owner = Application.Current?.MainWindow
+                    };
+                    if (launcher.ShowDialog() != true || string.IsNullOrWhiteSpace(launcher.SelectedExperimentPathOrName))
+                    {
+                        IsIncaConnected = false;
+                        StatusMessage = "已取消開啟 INCA Experiment。";
+                        return;
+                    }
+
+                    IsConnectingInca = true;
+                    ConnectProgressValue = 25;
+                    ConnectProgressText = $"正在開啟 INCA Experiment：{launcher.SelectedExperimentName ?? launcher.SelectedExperimentPathOrName}...";
+                    await Task.Yield();
+
+                    string? selDb = launcher.SelectedDatabaseName;
+                    string selExp = launcher.SelectedExperimentPathOrName;
+                    string? selFolder = launcher.SelectedExperimentFolderPath;
+                    string? selExpName = launcher.SelectedExperimentName;
+                    string? selDs = launcher.SelectedDatasetPathOrName;
+                    bool minInca = launcher.MinimizeIncaWindow;
+
+                    launchedDb = selDb;
+                    launchedFolder = selFolder;
+                    launchedItemName = selExpName;
+
+                    connMsg = await _incaTarget.RunOnStaAsync(() =>
+                        _incaTarget.OpenExperimentAndConnect(selDb, selExp, selFolder, selExpName, selDs, minInca));
+                }
+
                 StatusMessage = connMsg;
                 IsIncaConnected = true;
+
+                // 第三層即時校準：無論由啟動器開啟或直接連上已開啟的 Experiment，皆讀取真實 Project / Working Dataset 寫入 WorkspaceBindingHistory.json
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var calib = await _incaTarget.RunOnStaAsync(() =>
+                        {
+                            _incaTarget.GetProjectAndPageDetails(out string p, out string w, out _, out _);
+                            var ctx = _incaTarget.GetActiveWorkspaceContext();
+                            return (Project: p, WpDs: w, Ctx: ctx);
+                        });
+
+                        string? dbForHistory = !string.IsNullOrWhiteSpace(launchedDb)
+                            ? launchedDb
+                            : (!string.IsNullOrWhiteSpace(calib.Ctx.DatabaseName) ? calib.Ctx.DatabaseName : _incaTarget.WorkspaceName);
+                        string? folderForHistory = !string.IsNullOrWhiteSpace(launchedFolder)
+                            ? launchedFolder
+                            : calib.Ctx.FolderPath;
+                        string? itemForHistory = !string.IsNullOrWhiteSpace(launchedItemName)
+                            ? launchedItemName
+                            : calib.Ctx.WorkspaceName;
+
+                        Views.IncaLauncherDialog.RememberWorkspaceBindingInCache(
+                            dbForHistory, folderForHistory, itemForHistory, calib.Ctx.ExperimentName, calib.Project, calib.WpDs);
+
+                        // 若是由啟動器點選 Experiment 開啟，同步連同其關聯的 Active Workspace 一併寫入記憶檔
+                        if (!string.IsNullOrWhiteSpace(calib.Ctx.WorkspaceName) &&
+                            !string.Equals(itemForHistory, calib.Ctx.WorkspaceName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Views.IncaLauncherDialog.RememberWorkspaceBindingInCache(
+                                dbForHistory, folderForHistory, calib.Ctx.WorkspaceName, calib.Ctx.ExperimentName, calib.Project, calib.WpDs);
+                        }
+                    }
+                    catch { }
+                });
             }
             catch (Exception ex)
             {
@@ -585,7 +685,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             IncaDatasetName = pageDetails.wp ? pageDetails.wpN : pageDetails.rpN;
 
             ConnectProgressValue = 100;
-            RefreshIncaHardwareAndRunState();
+            var liveStat = await _incaTarget.RunOnStaAsync(() => _incaTarget.GetIncaLiveStatus());
+            UpdateRunStateBadgeFromStatus(liveStat);
             UpdateMemoryPageBadge(connected: true, isWorkingPage: pageDetails.wp);
             string cacheTag = bgLoad.usedCache ? "⚡ 本機專案快取秒連" : "✅ INCA 極速枚舉並已建立快取";
             StatusMessage = $"{cacheTag}：{_incaTarget.ExperimentName}（量測 {bgLoad.finalMeas.Count:N0} 個 / 標定 {calParamsFinal.Count:N0} 個），請按「▶ 啟動」開始讀取";
@@ -601,6 +702,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         {
             _isEnumeratingInca = false;
             IsConnectingInca = false;
+            ConnectProgressValue = 0;
+            ConnectProgressText = string.Empty;
+            ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -610,6 +714,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         _incaPollTimer.Stop();
         _incaTarget.Disconnect();
         IsIncaConnected = false;
+        IsConnectingInca = false;
+        _isEnumeratingInca = false;
+        ConnectProgressValue = 0;
+        ConnectProgressText = string.Empty;
         IsIncaRecordingActive = false;
         _incaRecordStartUtc = null;
         IncaRecordElapsedText = string.Empty;
@@ -1203,7 +1311,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (bg.StoppedByInca)
             {
                 _incaTarget.IsMonitoring = false;
-                RefreshIncaHardwareAndRunState();
+                UpdateRunStateBadgeFromStatus(bg.Status);
                 StatusMessage = "⏸ 偵測到 INCA 已停止量測 (F11 STOP)，已自動暫停本程式讀取以避免卡頓（按 ▶ 啟動 或 ⏺ 量測 可恢復）";
                 return;
             }

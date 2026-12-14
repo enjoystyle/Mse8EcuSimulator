@@ -301,6 +301,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     string selExp = launcher.SelectedExperimentPathOrName;
                     string? selFolder = launcher.SelectedExperimentFolderPath;
                     string? selExpName = launcher.SelectedExperimentName;
+                    string? selWsExpName = launcher.SelectedWorkspaceExperimentName;
                     string? selDs = launcher.SelectedDatasetPathOrName;
                     bool minInca = launcher.MinimizeIncaWindow;
 
@@ -309,7 +310,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     launchedItemName = selExpName;
 
                     connMsg = await _incaTarget.RunOnStaAsync(() =>
-                        _incaTarget.OpenExperimentAndConnect(selDb, selExp, selFolder, selExpName, selDs, minInca));
+                        _incaTarget.OpenExperimentAndConnect(selDb, selExp, selFolder, selExpName, selDs, minInca, selWsExpName));
                 }
 
                 StatusMessage = connMsg;

@@ -77,18 +77,26 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" Text="2. 對應 Project 與 Dataset (MAP)" FontWeight="Bold" FontSize="13" Foreground="#1E293B" Margin="0,0,0,6"/>
-                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                    <StackPanel x:Name="WorkspaceExperimentPanel" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,8">
+                        <DockPanel>
+                            <TextBlock Text="關聯 Experiment：" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,0,6,0"/>
+                            <ComboBox x:Name="WorkspaceExperimentCombo" DisplayMemberPath="Name" SelectionChanged="OnWorkspaceExperimentSelectionChanged" Padding="5,3"/>
+                        </DockPanel>
+                        <TextBlock x:Name="WorkspaceExperimentHintText" Text="" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <DockPanel Grid.Row="2" Margin="0,0,0,6">
                         <TextBlock Text="Project：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
                         <ComboBox x:Name="ProjectCombo" DisplayMemberPath="Name" SelectionChanged="OnProjectSelectionChanged" Padding="5,3"/>
                     </DockPanel>
-                    <DockPanel Grid.Row="2" Margin="0,0,0,6">
+                    <DockPanel Grid.Row="3" Margin="0,0,0,6">
                         <TextBlock Text="過濾：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
                         <TextBox x:Name="DatasetFilterBox" TextChanged="OnDatasetFilterChanged" Padding="5,3" ToolTip="輸入關鍵字過濾 Dataset 名稱"/>
                     </DockPanel>
-                    <ListBox x:Name="DatasetList" Grid.Row="3" BorderBrush="#E2E8F0">
+                    <ListBox x:Name="DatasetList" Grid.Row="4" BorderBrush="#E2E8F0">
                         <ListBox.Resources>
                             <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#BFDBFE"/>
                             <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#1E3A8A"/>

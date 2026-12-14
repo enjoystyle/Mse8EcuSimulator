@@ -178,7 +178,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         string DefaultProjectName = "",
         string DefaultDatasetName = "",
         string ItemStamp = "",
-        bool BindingResolved = false);
+        bool BindingResolved = false,
+        string DefaultExperimentName = "");
     public sealed record IncaDatasetEntry(string Name, string FullDbPath);
     public sealed record IncaProjectEntry(
         string Name,
@@ -189,7 +190,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
     public sealed class IncaDatabaseTreeInfo
     {
-        public int CacheSchemaVersion { get; set; } = 6;
+        public int CacheSchemaVersion { get; set; } = 7;
         public string DirectoryFingerprint { get; set; } = string.Empty;
         public string CurrentDatabaseName { get; set; } = string.Empty;
         public List<string> RegisteredDatabases { get; set; } = new();
@@ -629,6 +630,9 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         {
                             DefaultProjectName = activeProj,
                             DefaultDatasetName = activeWpDs,
+                            DefaultExperimentName = ex.ItemKind == "Workspace" && !string.IsNullOrWhiteSpace(activeExpName)
+                                ? activeExpName
+                                : ex.DefaultExperimentName,
                             BindingResolved = true
                         };
                     }
@@ -767,6 +771,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         public required bool NeedsResolve { get; init; }
         public string DefaultProjectName { get; set; } = string.Empty;
         public string DefaultDatasetName { get; set; } = string.Empty;
+        public string DefaultExperimentName { get; set; } = string.Empty;
         public bool BindingResolved { get; set; }
     }
 
@@ -915,7 +920,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             foreach (var p in folderProjs)
                 projsOut.Add(new IncaProjectEntry(p.Name, cleanFolder, p.FullDbPath, p.Datasets, p.Stamp));
             foreach (var x in folderItems)
-                expsOut.Add(new IncaExperimentEntry(x.Name, cleanFolder, x.FullDbPath, x.ItemKind, x.DefaultProjectName, x.DefaultDatasetName, x.Stamp, true));
+                expsOut.Add(new IncaExperimentEntry(x.Name, cleanFolder, x.FullDbPath, x.ItemKind, x.DefaultProjectName, x.DefaultDatasetName, x.Stamp, true, x.DefaultExperimentName));
         }
         catch { }
         finally
@@ -1062,6 +1067,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         bool itemChangedOrNew = true;
                         string defProj = string.Empty;
                         string defDs = string.Empty;
+                        string defExp = string.Empty;
                         bool resolved = false;
 
                         if (prevExperiments.TryGetValue(eKey, out var prevExp))
@@ -1075,6 +1081,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                                 itemChangedOrNew = false;
                                 defProj = prevExp.DefaultProjectName;
                                 defDs = prevExp.DefaultDatasetName;
+                                defExp = prevExp.DefaultExperimentName;
                                 resolved = prevExp.BindingResolved;
                             }
                         }
@@ -1095,6 +1102,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                             NeedsResolve = needsResolveNow,
                             DefaultProjectName = defProj,
                             DefaultDatasetName = defDs,
+                            DefaultExperimentName = defExp,
                             BindingResolved = resolved
                         });
                     }
@@ -1129,7 +1137,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     x.DefaultProjectName,
                     x.DefaultDatasetName,
                     x.Stamp,
-                    x.BindingResolved));
+                    x.BindingResolved,
+                    x.DefaultExperimentName));
             }
         }
         catch { }
@@ -1224,7 +1233,18 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
             string boundProj = string.Empty;
             string boundDs = string.Empty;
+            string boundExp = string.Empty;
             var linkedExps = new List<FolderExpWsHolder>();
+
+            object? directAssignedExp = null;
+            try
+            {
+                directAssignedExp = ((dynamic)ws.ComObj).GetAssignedExperimentEnvironment();
+                if (directAssignedExp != null)
+                    boundExp = TryReadComObjectName(directAssignedExp);
+            }
+            catch { }
+            finally { SafeReleaseCom(directAssignedExp); }
 
             if (ws.Oid.Length >= 27)
             {
@@ -1353,10 +1373,14 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 }
             }
 
+            if (string.IsNullOrWhiteSpace(boundExp) && linkedExps.Count > 0)
+                boundExp = linkedExps[0].Name;
+
             if (ws.NeedsResolve)
             {
                 ws.DefaultProjectName = boundProj;
                 ws.DefaultDatasetName = boundDs;
+                ws.DefaultExperimentName = boundExp;
                 ws.BindingResolved = true;
             }
 
@@ -1654,22 +1678,24 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         return list;
     }
 
-    /// <summary>自動開啟選定的 INCA Experiment / Workspace，並視需要切換 Dataset 與最小化 INCA 主視窗後執行連線。</summary>
+    /// <summary>自動開啟選定的 INCA Experiment / Workspace，並視需要指派關聯 Experiment、切換 Dataset 與最小化 INCA 主視窗後執行連線。</summary>
     public string OpenExperimentAndConnect(
         string? databaseName,
         string experimentFullPathOrName,
         string? experimentFolderPath,
         string? experimentName,
         string? datasetFullPathOrName,
-        bool minimizeIncaWindow)
+        bool minimizeIncaWindow,
+        string? targetExperimentName = null)
     {
         if (!_sta.IsOnStaThread)
-            return _sta.Invoke(() => OpenExperimentAndConnect(databaseName, experimentFullPathOrName, experimentFolderPath, experimentName, datasetFullPathOrName, minimizeIncaWindow));
+            return _sta.Invoke(() => OpenExperimentAndConnect(databaseName, experimentFullPathOrName, experimentFolderPath, experimentName, datasetFullPathOrName, minimizeIncaWindow, targetExperimentName));
 
         dynamic inca = EnsureIncaAppOnSta();
         dynamic? dbObj = null;
         object? targetExpItem = null;
         object? assignedExpItem = null;
+        object? customExpItem = null;
         try
         {
             if (!string.IsNullOrWhiteSpace(databaseName))
@@ -1699,16 +1725,40 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (targetExpItem == null)
                 throw new InvalidOperationException($"在 INCA 資料庫中找不到項目：{experimentFullPathOrName}");
 
-            // 若選擇的是 Workspace (HardwareConfiguration_Dispatch)，取出其關聯的 ExperimentEnvironment 開啟
+            // 若選擇的是 Workspace (HardwareConfiguration_Dispatch)，取出或指派其關聯的 ExperimentEnvironment 開啟
             string targetType = string.Empty;
             try { targetType = Microsoft.VisualBasic.Information.TypeName(targetExpItem) ?? string.Empty; } catch { }
             object itemToOpen = targetExpItem;
             if (targetType.Contains("HardwareConfiguration", StringComparison.OrdinalIgnoreCase))
             {
                 try { assignedExpItem = ((dynamic)targetExpItem).GetAssignedExperimentEnvironment(); } catch { }
-                if (assignedExpItem == null)
-                    throw new InvalidOperationException($"工作區「{experimentName}」尚未關聯任何 Experiment，請改選 Experiment 項目。");
-                itemToOpen = assignedExpItem;
+                string currentAssignedName = assignedExpItem != null ? TryReadComObjectName(assignedExpItem) : string.Empty;
+
+                if (!string.IsNullOrWhiteSpace(targetExperimentName) &&
+                    (assignedExpItem == null || !string.Equals(currentAssignedName, targetExperimentName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    customExpItem = FindItemBySubFolderPath(dbObj, experimentFolderPath, targetExperimentName);
+                    if (customExpItem == null && !string.IsNullOrWhiteSpace(experimentFolderPath))
+                    {
+                        try { customExpItem = dbObj.GetItemInFolder(targetExperimentName, experimentFolderPath); } catch { }
+                    }
+                    if (customExpItem == null)
+                    {
+                        try { customExpItem = dbObj.GetItem($"{experimentFolderPath}\\{targetExperimentName}"); } catch { }
+                    }
+                    if (customExpItem == null)
+                        throw new InvalidOperationException($"找不到要指派給工作區「{experimentName}」的 Experiment：{targetExperimentName}");
+
+                    try { ((dynamic)targetExpItem).SetExperimentEnvironment(customExpItem); } catch { }
+                    try { ((dynamic)customExpItem).SetHardwareConfiguration(targetExpItem); } catch { }
+                    itemToOpen = customExpItem;
+                }
+                else
+                {
+                    if (assignedExpItem == null)
+                        throw new InvalidOperationException($"工作區「{experimentName}」尚未關聯任何 Experiment，請先於右側選擇關聯 Experiment。");
+                    itemToOpen = assignedExpItem;
+                }
             }
 
             try { ((dynamic)itemToOpen).OpenExperiment(); }
@@ -1744,6 +1794,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         finally
         {
+            SafeReleaseCom(customExpItem);
             SafeReleaseCom(assignedExpItem);
             SafeReleaseCom(targetExpItem);
             SafeReleaseCom(dbObj);

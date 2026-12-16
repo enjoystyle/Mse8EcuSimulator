@@ -16,6 +16,22 @@ using Mse8EcuSimulator.Targets;
 
 namespace Mse8EcuSimulator.Views;
 
+public sealed class DatasetDisplayNameConverter : System.Windows.Data.IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, System.Globalization.CultureInfo culture)
+    {
+        if (values.Length > 0 && values[0] is IncaComTarget.IncaDatasetEntry ds)
+        {
+            var proj = values.Length > 1 ? values[1] as IncaComTarget.IncaProjectEntry : null;
+            return IncaLauncherDialog.FormatDatasetDisplayName(proj, ds);
+        }
+        return values.Length > 0 ? (values[0]?.ToString() ?? string.Empty) : string.Empty;
+    }
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, System.Globalization.CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
 public partial class IncaLauncherDialog : Window
 {
     public sealed class CatalogTreeNode
@@ -1088,6 +1104,37 @@ public partial class IncaLauncherDialog : Window
         }
     }
 
+    internal static string FormatDatasetDisplayName(IncaComTarget.IncaProjectEntry? proj, IncaComTarget.IncaDatasetEntry ds)
+    {
+        if (string.IsNullOrWhiteSpace(ds.FullDbPath))
+            return ds.Name;
+
+        string rel = ds.FullDbPath.Trim().Trim('\\', '/').Replace('/', '\\');
+        if (proj != null)
+        {
+            string[] prefixes =
+            {
+                (proj.FullDbPath ?? string.Empty).Trim().Trim('\\', '/').Replace('/', '\\'),
+                string.IsNullOrWhiteSpace(proj.FolderPath)
+                    ? string.Empty
+                    : $"{proj.FolderPath.Trim().Trim('\\', '/').Replace('/', '\\')}\\{proj.Name}",
+                proj.Name
+            };
+
+            foreach (string prefix in prefixes)
+            {
+                if (!string.IsNullOrWhiteSpace(prefix) &&
+                    rel.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    rel = rel[(prefix.Length + 1)..];
+                    break;
+                }
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(rel) ? ds.Name : rel;
+    }
+
     private static List<IncaComTarget.IncaProjectEntry> FindProjectsInFolderOrParent(
         List<IncaComTarget.IncaProjectEntry> allProjects,
         string? folderPath)
@@ -1192,9 +1239,14 @@ public partial class IncaLauncherDialog : Window
             new("(沿用 Workspace / Experiment 目前 Dataset)", string.Empty)
         };
 
-        var matches = string.IsNullOrEmpty(q)
+        var matches = (string.IsNullOrEmpty(q)
             ? proj.Datasets
-            : proj.Datasets.Where(d => d.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+            : proj.Datasets.Where(d =>
+                FormatDatasetDisplayName(proj, d).Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                d.FullDbPath.Contains(q, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(d => FormatDatasetDisplayName(proj, d).Contains('\\') ? 0 : 1)
+            .ThenBy(d => FormatDatasetDisplayName(proj, d), StringComparer.OrdinalIgnoreCase);
         list.AddRange(matches);
 
         DatasetList.ItemsSource = list;

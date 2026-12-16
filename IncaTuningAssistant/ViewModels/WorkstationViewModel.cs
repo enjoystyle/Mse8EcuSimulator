@@ -26,9 +26,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 {
     private readonly IncaComTarget _incaTarget;
     private readonly DispatcherTimer _incaPollTimer;
+    private readonly DispatcherTimer _incaHeartbeatTimer;
     private readonly Stopwatch _incaStopwatch = new();
     private readonly EcuState _incaLiveState = new();
     private int _isPollingInca;
+    private int _isCheckingHeartbeat;
     private bool _isEnumeratingInca;
     private int _incaPollFailCount;
     private bool _autoPauseOnIncaStop;
@@ -110,6 +112,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             Interval = TimeSpan.FromMilliseconds(100)
         };
         _incaPollTimer.Tick += OnIncaPollTick;
+
+        _incaHeartbeatTimer = new DispatcherTimer(DispatcherPriority.Normal)
+        {
+            Interval = TimeSpan.FromMilliseconds(1500)
+        };
+        _incaHeartbeatTimer.Tick += OnIncaHeartbeatTick;
 
         InitBaseAppTitle("INCA Tuning Assistant");
         ActiveModeBadge = "INCA 工作站 (離線編輯)";
@@ -226,6 +234,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (IsConnectingInca) return;
 
+        _incaHeartbeatTimer.Stop();
         _incaPollTimer.Stop();
         IsConnectingInca = true;
         _isEnumeratingInca = true;
@@ -674,6 +683,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             _lastAliveCheckUtc = DateTime.UtcNow;
             _incaPollTimer.Stop();
             _incaPollTimer.Start();
+            _incaHeartbeatTimer.Stop();
+            _incaHeartbeatTimer.Start();
             if (!string.IsNullOrWhiteSpace(pageDetails.proj))
             {
                 LoadedFileName = string.IsNullOrWhiteSpace(pageDetails.wpN)
@@ -723,6 +734,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     private void ResetUiToOfflineState(string statusMessage, bool showClosedBadge)
     {
+        _incaHeartbeatTimer.Stop();
         _incaPollTimer.Stop();
         _incaTarget.IsMonitoring = false;
         IsIncaConnected = false;
@@ -1205,6 +1217,38 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     // =========================================================================
     // 高速非同步 STA COM 輪詢迴圈
     // =========================================================================
+    private async void OnIncaHeartbeatTick(object? sender, EventArgs e)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref _isCheckingHeartbeat, 1, 0) != 0)
+            return;
+
+        try
+        {
+            if (!IsIncaConnected || _isEnumeratingInca || !_incaTarget.IsConnected)
+                return;
+
+            if (_connectedAtUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds < 3.0)
+                return;
+
+            bool alive = await _incaTarget.RunOnStaAsync(() => _incaTarget.IsExperimentStillAlive(out _));
+            _lastAliveCheckUtc = DateTime.UtcNow;
+            if (!alive)
+            {
+                _incaHeartbeatTimer.Stop();
+                _incaPollTimer.Stop();
+                _incaTarget.IsMonitoring = false;
+                await _incaTarget.DisconnectAsync();
+                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+                ResetUiToOfflineState("⚠️ 偵測到 INCA Experiment 已關閉，已自動斷線。", showClosedBadge: true);
+            }
+        }
+        catch { }
+        finally
+        {
+            System.Threading.Interlocked.Exchange(ref _isCheckingHeartbeat, 0);
+        }
+    }
+
     private DateTime _connectedAtUtc = DateTime.MinValue;
     private DateTime _lastAliveCheckUtc = DateTime.MinValue;
 

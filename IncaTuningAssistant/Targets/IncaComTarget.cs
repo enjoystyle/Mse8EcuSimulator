@@ -3125,7 +3125,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 if (activeExpObj == null)
                 {
                     if (inGracePeriod || ++_consecutiveValidateFails < 2)
-                        return true;
+                        return false; // 暫停本輪 GetIncaLiveStatus/CheckMemoryPageStatus，避免對關閉中的 COM 呼叫卡死
                     LogHeartbeatTrace(nameof(ValidateBoundExperiment), "exp==null (2x)", $"fails={_consecutiveValidateFails}; bound={_boundExperimentName}");
                     reason = "INCA Experiment 已關閉，已自動斷線。";
                     ForceDisconnectSilently();

@@ -64,6 +64,7 @@ public partial class IncaLauncherDialog : Window
     private IncaComTarget.IncaDatabaseTreeInfo? _treeInfo;
     private List<CatalogTreeNode> _fullTreeRoots = new();
     private bool _suppressDbSelectionChanged;
+    private bool _suppressWorkspaceExpSelectionChanged;
     private CancellationTokenSource? _scanCts;
     private readonly HashSet<string> _loadedProjectDatasets = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _resolvedFolderBindings = new(StringComparer.OrdinalIgnoreCase);
@@ -102,8 +103,15 @@ public partial class IncaLauncherDialog : Window
 
     private async void OnRescanClick(object sender, RoutedEventArgs e)
     {
-        string? db = DatabaseCombo.SelectedItem as string;
-        await InitializeAndScanAsync(targetDb: db, forceRescan: true);
+        try
+        {
+            string? db = DatabaseCombo.SelectedItem as string;
+            await InitializeAndScanAsync(targetDb: db, forceRescan: true);
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false, $"重新掃描失敗：{ex.Message}");
+        }
     }
 
     private async void OnDatabaseSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -157,25 +165,44 @@ public partial class IncaLauncherDialog : Window
         string? projectName,
         string? datasetName)
     {
-        if (string.IsNullOrWhiteSpace(projectName))
+        if (string.IsNullOrWhiteSpace(projectName) && string.IsNullOrWhiteSpace(openedExpName))
             return;
 
+        string cleanFolder = (folderPath ?? string.Empty).Trim().Trim('\\', '/');
         try
         {
             // 1. 更新永久記憶檔 WorkspaceBindingHistory.json
             var history = LoadBindingHistory();
-            var rec = new WorkspaceBindingRecord(projectName, datasetName ?? string.Empty, DateTime.UtcNow, openedExpName ?? string.Empty);
+            static WorkspaceBindingRecord MergeRecord(WorkspaceBindingRecord? existing, string? proj, string? ds, string? exp) =>
+                new(
+                    !string.IsNullOrWhiteSpace(proj) ? proj : (existing?.ProjectName ?? string.Empty),
+                    !string.IsNullOrWhiteSpace(ds) ? ds : (existing?.DatasetName ?? string.Empty),
+                    DateTime.UtcNow,
+                    !string.IsNullOrWhiteSpace(exp) ? exp : (existing?.ExperimentName ?? string.Empty));
+
             if (!string.IsNullOrWhiteSpace(itemName))
             {
                 if (!string.IsNullOrWhiteSpace(dbName))
-                    history[$"{dbName.Trim()}|{folderPath ?? ""}|{itemName}"] = rec;
-                history[$"{folderPath ?? ""}|{itemName}"] = rec;
+                {
+                    string keyDb = $"{dbName.Trim()}|{cleanFolder}|{itemName}";
+                    history.TryGetValue(keyDb, out var oldDbRec);
+                    history[keyDb] = MergeRecord(oldDbRec, projectName, datasetName, openedExpName);
+                }
+                string keyRel = $"{cleanFolder}|{itemName}";
+                history.TryGetValue(keyRel, out var oldRelRec);
+                history[keyRel] = MergeRecord(oldRelRec, projectName, datasetName, openedExpName);
             }
             if (!string.IsNullOrWhiteSpace(openedExpName))
             {
                 if (!string.IsNullOrWhiteSpace(dbName))
-                    history[$"{dbName.Trim()}|{folderPath ?? ""}|{openedExpName}"] = rec;
-                history[$"{folderPath ?? ""}|{openedExpName}"] = rec;
+                {
+                    string keyDbExp = $"{dbName.Trim()}|{cleanFolder}|{openedExpName}";
+                    history.TryGetValue(keyDbExp, out var oldDbExpRec);
+                    history[keyDbExp] = MergeRecord(oldDbExpRec, projectName, datasetName, openedExpName);
+                }
+                string keyRelExp = $"{cleanFolder}|{openedExpName}";
+                history.TryGetValue(keyRelExp, out var oldRelExpRec);
+                history[keyRelExp] = MergeRecord(oldRelExpRec, projectName, datasetName, openedExpName);
             }
             File.WriteAllText(GetBindingHistoryPath(), JsonSerializer.Serialize(history, new JsonSerializerOptions { WriteIndented = true }));
         }
@@ -207,8 +234,8 @@ public partial class IncaLauncherDialog : Window
                 {
                     tree.Experiments[i] = e with
                     {
-                        DefaultProjectName = projectName,
-                        DefaultDatasetName = datasetName ?? e.DefaultDatasetName,
+                        DefaultProjectName = !string.IsNullOrWhiteSpace(projectName) ? projectName : e.DefaultProjectName,
+                        DefaultDatasetName = !string.IsNullOrWhiteSpace(datasetName) ? datasetName : e.DefaultDatasetName,
                         DefaultExperimentName = string.Equals(e.ItemKind, "Workspace", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(openedExpName)
                             ? openedExpName
                             : e.DefaultExperimentName
@@ -289,7 +316,7 @@ public partial class IncaLauncherDialog : Window
             }
 
             bool cacheValidSchema = existingCache != null &&
-                                    existingCache.CacheSchemaVersion >= 7 &&
+                                    existingCache.CacheSchemaVersion >= 9 &&
                                     (existingCache.Experiments.Count > 0 || existingCache.Projects.Count > 0);
 
             IncaComTarget.IncaDatabaseTreeInfo? tree = null;
@@ -321,11 +348,12 @@ public partial class IncaLauncherDialog : Window
                 tree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
                     activeDb,
                     deltaBase,
-                    (done, total, expCnt, projCnt) =>
+                    (done, total, expCnt, projCnt, folderName) =>
                     {
                         Dispatcher.BeginInvoke(() =>
                         {
-                            StatusText.Text = $"{progressPrefix} {done}/{total}（已掃描 {expCnt} 個項目 / {projCnt} 個 Project）...";
+                            string tag = string.IsNullOrWhiteSpace(folderName) ? string.Empty : $" [{folderName}]";
+                            StatusText.Text = $"{progressPrefix} {done}/{total}{tag}（已掃描 {expCnt} 個項目 / {projCnt} 個 Project）...";
                         });
                     },
                     ct,
@@ -338,7 +366,8 @@ public partial class IncaLauncherDialog : Window
                             if (ct.IsCancellationRequested) return;
                             ApplyPartialMruUpdate(mruExps, mruProjs);
                         });
-                    }));
+                    },
+                    lightweightStructureOnly: forceRescan));
 
                 if (ct.IsCancellationRequested) return;
 
@@ -405,8 +434,12 @@ public partial class IncaLauncherDialog : Window
         }
         foreach (var ex in tree.Experiments)
         {
-            if (ex.BindingResolved && !string.IsNullOrWhiteSpace(ex.FolderPath))
+            if (ex.BindingResolved &&
+                !string.IsNullOrWhiteSpace(ex.FolderPath) &&
+                !(string.Equals(ex.ItemKind, "Workspace", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(ex.DefaultExperimentName)))
+            {
                 _resolvedFolderBindings.Add(ex.FolderPath.Trim('\\', '/'));
+            }
         }
 
         _fullTreeRoots = BuildFolderHierarchy(tree);
@@ -696,16 +729,25 @@ public partial class IncaLauncherDialog : Window
 
         // 若此資料夾尚未執行過 OID 綁定與 Dataset 解析，於 STA 執行緒即時解析該單一資料夾 (~0.15s) 並寫回 JSON 快取
         if (!string.IsNullOrWhiteSpace(targetFolder) &&
-            node.ExperimentEntry is { BindingResolved: false } &&
+            node.ExperimentEntry != null &&
+            (!node.ExperimentEntry.BindingResolved || (node.NodeKind == "Workspace" && string.IsNullOrWhiteSpace(node.ExperimentEntry.DefaultExperimentName))) &&
             !_resolvedFolderBindings.Contains(targetFolder))
         {
-            StatusText.Text = $"正在解析「{targetFolder}」Workspace 預設綁定與 Dataset 清單...";
+            StatusText.Text = "正在讀取 INCA 關聯設定...";
+            if (node.NodeKind == "Workspace")
+            {
+                WorkspaceExperimentPanel.Visibility = Visibility.Visible;
+                WorkspaceExperimentCombo.IsEnabled = false;
+                WorkspaceExperimentHintText.Text = "正在讀取 INCA 關聯設定...";
+                WorkspaceExperimentHintText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#0369A1"));
+                OpenAndConnectBtn.IsEnabled = false;
+            }
             try
             {
                 var resolved = await _incaTarget.RunOnStaAsync(() =>
                     _incaTarget.ResolveSingleFolderBindingsAndDatasets(db, targetFolder));
 
-                if (_treeInfo != null)
+                if (_treeInfo != null && resolved.FolderFound)
                 {
                     _resolvedFolderBindings.Add(targetFolder);
                     MergeResolvedFolderIntoTree(_treeInfo, targetFolder, resolved.Projects, resolved.Experiments);
@@ -719,26 +761,14 @@ public partial class IncaLauncherDialog : Window
                         node.ExperimentEntry = updatedEntry;
 
                     UpdateTreeNodesForFolder(_fullTreeRoots, targetFolder, _treeInfo.Experiments);
-
-                    if (!string.IsNullOrWhiteSpace(db))
-                    {
-                        var snapshot = _treeInfo;
-                        string cachePath = GetCatalogCachePath(db);
-                        _ = Task.Run(() =>
-                        {
-                            try
-                            {
-                                string fp = _incaTarget.ComputeDatabaseDirectoryFingerprint(db);
-                                if (!string.IsNullOrWhiteSpace(fp))
-                                    snapshot.DirectoryFingerprint = fp;
-                                File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false }));
-                            }
-                            catch { }
-                        });
-                    }
+                    SaveCatalogCacheAsync(db, _treeInfo);
                 }
             }
             catch { }
+            finally
+            {
+                WorkspaceExperimentCombo.IsEnabled = true;
+            }
 
             if (selVer != _treeSelectionVersion || _treeInfo == null)
                 return;
@@ -751,18 +781,19 @@ public partial class IncaLauncherDialog : Window
         string? defExp = node.ExperimentEntry?.DefaultExperimentName;
 
         // 第三層優先：從 WorkspaceBindingHistory.json 讀取連線後校準紀錄
+        var history = LoadBindingHistory();
         if (node.ExperimentEntry != null)
         {
-            var history = LoadBindingHistory();
             WorkspaceBindingRecord? rec = null;
             if (!string.IsNullOrWhiteSpace(db))
                 history.TryGetValue($"{db.Trim()}|{targetFolder}|{node.ExperimentEntry.Name}", out rec);
             if (rec == null)
                 history.TryGetValue($"{targetFolder}|{node.ExperimentEntry.Name}", out rec);
 
-            if (rec != null && !string.IsNullOrWhiteSpace(rec.ProjectName))
+            if (rec != null)
             {
-                defProj = rec.ProjectName;
+                if (!string.IsNullOrWhiteSpace(rec.ProjectName))
+                    defProj = rec.ProjectName;
                 if (!string.IsNullOrWhiteSpace(rec.DatasetName))
                     defDs = rec.DatasetName;
                 if (!string.IsNullOrWhiteSpace(rec.ExperimentName))
@@ -770,23 +801,45 @@ public partial class IncaLauncherDialog : Window
             }
         }
 
-        // 若左側選取 Workspace，顯示並預選「關聯 Experiment」區塊；選取 Experiment 或 Folder 時保持隱藏
+        // 若左側選取 Workspace，直接以 INCA 真實設定的 DefaultExperimentName 精準匹配並選中（StringComparison.OrdinalIgnoreCase）
         if (node.NodeKind == "Workspace" && node.ExperimentEntry != null)
         {
             var localExps = FindExperimentsInFolderOrParent(_treeInfo.Experiments, targetFolder);
-            WorkspaceExperimentCombo.ItemsSource = localExps;
-            var matchedExp = !string.IsNullOrWhiteSpace(defExp)
-                ? localExps.FirstOrDefault(x => string.Equals(x.Name, defExp, StringComparison.OrdinalIgnoreCase))
+            string? realIncaExp = !string.IsNullOrWhiteSpace(node.ExperimentEntry.DefaultExperimentName)
+                ? node.ExperimentEntry.DefaultExperimentName
+                : defExp;
+            var matchedExp = !string.IsNullOrWhiteSpace(realIncaExp)
+                ? localExps.FirstOrDefault(x => string.Equals(x.Name, realIncaExp, StringComparison.OrdinalIgnoreCase))
                 : null;
-            WorkspaceExperimentCombo.SelectedItem = matchedExp;
+
+            _suppressWorkspaceExpSelectionChanged = true;
+            try
+            {
+                WorkspaceExperimentCombo.ItemsSource = localExps;
+                WorkspaceExperimentCombo.SelectedItem = matchedExp;
+                if (matchedExp != null)
+                    WorkspaceExperimentCombo.SelectedIndex = localExps.IndexOf(matchedExp);
+            }
+            finally
+            {
+                _suppressWorkspaceExpSelectionChanged = false;
+            }
             WorkspaceExperimentPanel.Visibility = Visibility.Visible;
             UpdateWorkspaceExperimentState();
         }
         else
         {
-            WorkspaceExperimentPanel.Visibility = Visibility.Collapsed;
-            WorkspaceExperimentCombo.ItemsSource = null;
-            WorkspaceExperimentCombo.SelectedItem = null;
+            _suppressWorkspaceExpSelectionChanged = true;
+            try
+            {
+                WorkspaceExperimentPanel.Visibility = Visibility.Collapsed;
+                WorkspaceExperimentCombo.ItemsSource = null;
+                WorkspaceExperimentCombo.SelectedItem = null;
+            }
+            finally
+            {
+                _suppressWorkspaceExpSelectionChanged = false;
+            }
             UpdateWorkspaceExperimentState();
         }
 
@@ -889,7 +942,7 @@ public partial class IncaLauncherDialog : Window
             return new List<IncaComTarget.IncaExperimentEntry>();
 
         string current = (folderPath ?? string.Empty).Trim().Trim('\\', '/');
-        while (!string.IsNullOrEmpty(current))
+        while (true)
         {
             var matches = allEntries
                 .Where(e => string.Equals(e.ItemKind, "Experiment", StringComparison.OrdinalIgnoreCase) &&
@@ -902,16 +955,21 @@ public partial class IncaLauncherDialog : Window
             if (matches.Count > 0)
                 return matches;
 
+            if (string.IsNullOrEmpty(current))
+                break;
+
             int sep = current.LastIndexOfAny(new[] { '\\', '/' });
-            if (sep <= 0) break;
-            current = current[..sep];
+            current = sep <= 0 ? string.Empty : current[..sep];
         }
 
         return new List<IncaComTarget.IncaExperimentEntry>();
     }
 
     private void OnWorkspaceExperimentSelectionChanged(object sender, SelectionChangedEventArgs e)
-        => UpdateWorkspaceExperimentState();
+    {
+        if (_suppressWorkspaceExpSelectionChanged) return;
+        UpdateWorkspaceExperimentState();
+    }
 
     private void UpdateWorkspaceExperimentState()
     {
@@ -925,7 +983,7 @@ public partial class IncaLauncherDialog : Window
 
         if (WorkspaceExperimentCombo.SelectedItem is IncaComTarget.IncaExperimentEntry selExp)
         {
-            WorkspaceExperimentHintText.Text = $"已關聯 Experiment：{selExp.Name}";
+            WorkspaceExperimentHintText.Text = $"INCA 實際綁定：{selExp.Name}";
             WorkspaceExperimentHintText.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#166534"));
             OpenAndConnectBtn.IsEnabled = !_isBusy;
         }
@@ -992,7 +1050,10 @@ public partial class IncaLauncherDialog : Window
                 proj.Datasets.Clear();
                 proj.Datasets.AddRange(dsList);
                 if (dsList.Count > 0)
+                {
                     _loadedProjectDatasets.Add(projKey);
+                    SaveCatalogCacheAsync(db, _treeInfo);
+                }
             }
             catch (Exception ex)
             {
@@ -1001,6 +1062,25 @@ public partial class IncaLauncherDialog : Window
         }
 
         ApplyDatasetFilter();
+    }
+
+    private void SaveCatalogCacheAsync(string? db, IncaComTarget.IncaDatabaseTreeInfo? snapshot)
+    {
+        if (string.IsNullOrWhiteSpace(db) || snapshot == null)
+            return;
+
+        string cachePath = GetCatalogCachePath(db);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string fp = _incaTarget.ComputeDatabaseDirectoryFingerprint(db);
+                if (!string.IsNullOrWhiteSpace(fp))
+                    snapshot.DirectoryFingerprint = fp;
+                File.WriteAllText(cachePath, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = false }));
+            }
+            catch { }
+        });
     }
 
     private void OnDatasetFilterChanged(object sender, TextChangedEventArgs e) => ApplyDatasetFilter();
@@ -1169,6 +1249,12 @@ public partial class IncaLauncherDialog : Window
         {
             var resolved = await _incaTarget.RunOnStaAsync(() =>
                 _incaTarget.ResolveSingleFolderBindingsAndDatasets(db, folderPath));
+
+            if (!resolved.FolderFound)
+            {
+                SetBusy(false, $"⚠️ 無法於 INCA 定位資料夾「{folderPath}」，已保留原有項目。");
+                return;
+            }
 
             _resolvedFolderBindings.Add(folderPath);
             RecordMruFolder(folderPath);

@@ -31,6 +31,7 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         Helpers.ComMessageFilter.Register();
         for (int i = 0; i < e.Args.Length; i++)
         {

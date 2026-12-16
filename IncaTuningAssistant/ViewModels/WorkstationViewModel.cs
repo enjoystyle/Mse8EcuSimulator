@@ -103,9 +103,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 _isEnumeratingInca = false;
                 ConnectProgressValue = 0;
                 ConnectProgressText = string.Empty;
+                IsIncaRecordingActive = false;
+                ActiveModeBadge = "INCA 工作站 (離線編輯)";
+                LoadedFileName = "離線模式 (請載入 DCM/A2L 或點擊「連線 INCA」)";
+                IncaMeasureStatusText = "INCA 量測狀態：未啟動";
                 ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
                 EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
-                StatusMessage = $"⚠️ {msg}";
+                StatusMessage = string.IsNullOrWhiteSpace(msg) ? "偵測到 INCA Experiment 已關閉，已自動斷線。" : $"⚠️ {msg}";
                 IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
                 IncaRunStateBg = "#FEE2E2";
                 IncaRunStateFg = "#991B1B";
@@ -1183,6 +1187,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     // =========================================================================
     // 高速非同步 STA COM 輪詢迴圈
     // =========================================================================
+    private DateTime _lastAliveCheckUtc = DateTime.MinValue;
+
     private async void OnIncaPollTick(object? sender, EventArgs e)
     {
         if (System.Threading.Interlocked.CompareExchange(ref _isPollingInca, 1, 0) != 0)
@@ -1203,6 +1209,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var sw = Stopwatch.StartNew();
             shouldMonitor = _incaTarget.IsMonitoring;
             bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 0.6;
+            bool needAliveCheck = (DateTime.UtcNow - _lastAliveCheckUtc).TotalSeconds >= 1.5;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldMonitor)
@@ -1242,9 +1249,19 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var comSw = Stopwatch.StartNew();
             var bg = await _incaTarget.RunOnStaAsync(() =>
             {
+                if (needAliveCheck && !_incaTarget.IsExperimentStillAlive(out string aliveReason))
+                {
+                    return (Valid: false, AliveFailed: true, AliveReason: aliveReason,
+                            StoppedByInca: false, StatusUpdated: false,
+                            Status: default((bool, bool, bool, string)),
+                            IsWp: _incaTarget.IsWorkingPage,
+                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
+                }
+
                 if (!_incaTarget.ValidateBoundExperiment(out _))
                 {
-                    return (Valid: false, StoppedByInca: false, StatusUpdated: false,
+                    return (Valid: false, AliveFailed: false, AliveReason: string.Empty,
+                            StoppedByInca: false, StatusUpdated: false,
                             Status: default((bool, bool, bool, string)),
                             IsWp: _incaTarget.IsWorkingPage,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
@@ -1262,14 +1279,16 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
                 if (!shouldMonitor)
                 {
-                    return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                    return (Valid: true, AliveFailed: false, AliveReason: string.Empty,
+                            StoppedByInca: false, StatusUpdated: statusUpdated,
                             Status: liveStatus, IsWp: isWp,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
 
                 if (_autoPauseOnIncaStop && !_incaTarget.IsMeasuring)
                 {
-                    return (Valid: true, StoppedByInca: true, StatusUpdated: statusUpdated,
+                    return (Valid: true, AliveFailed: false, AliveReason: string.Empty,
+                            StoppedByInca: true, StatusUpdated: statusUpdated,
                             Status: liveStatus, IsWp: isWp,
                             Snapshot: new Dictionary<string, (double Val, long Ms)>());
                 }
@@ -1285,9 +1304,44 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         dict[varName] = (v, ms);
                 }
 
-                return (Valid: true, StoppedByInca: false, StatusUpdated: statusUpdated,
+                return (Valid: true, AliveFailed: false, AliveReason: string.Empty,
+                        StoppedByInca: false, StatusUpdated: statusUpdated,
                         Status: liveStatus, IsWp: isWp, Snapshot: dict);
             });
+
+            if (needAliveCheck)
+                _lastAliveCheckUtc = DateTime.UtcNow;
+
+            if (bg.AliveFailed)
+            {
+                _incaPollTimer.Stop();
+                _incaTarget.IsMonitoring = false;
+                await _incaTarget.DisconnectAsync();
+                IsIncaConnected = false;
+                IsConnectingInca = false;
+                _isEnumeratingInca = false;
+                ConnectProgressValue = 0;
+                ConnectProgressText = string.Empty;
+                IsIncaRecordingActive = false;
+                _incaRecordStartUtc = null;
+                IncaRecordElapsedText = string.Empty;
+                IncaDatasetName = "--";
+                IncaWpName = string.Empty;
+                IncaRpName = string.Empty;
+                IncaMeasureStatusText = "INCA 量測狀態：未啟動";
+                ActiveModeBadge = "INCA 工作站 (離線編輯)";
+                LoadedFileName = "離線模式 (請載入 DCM/A2L 或點擊「連線 INCA」)";
+                IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
+                IncaRunStateBg = "#FEE2E2";
+                IncaRunStateFg = "#991B1B";
+                UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
+                ResetAllStatusLamps();
+                ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
+                StatusMessage = string.IsNullOrWhiteSpace(bg.AliveReason)
+                    ? "偵測到 INCA Experiment 已關閉，已自動斷線。"
+                    : bg.AliveReason;
+                return;
+            }
             comSw.Stop();
             comReadMs = comSw.ElapsedMilliseconds;
             uiSw = Stopwatch.StartNew();

@@ -190,7 +190,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
     public sealed class IncaDatabaseTreeInfo
     {
-        public int CacheSchemaVersion { get; set; } = 7;
+        public int CacheSchemaVersion { get; set; } = 9;
         public string DirectoryFingerprint { get; set; } = string.Empty;
         public string CurrentDatabaseName { get; set; } = string.Empty;
         public List<string> RegisteredDatabases { get; set; } = new();
@@ -256,6 +256,78 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
     }
 
+    /// <summary>安全取得本機 INCA 目前開啟中的 Workspace 與 Experiment/Project/Dataset 對應（不主動喚起 INCA，並以 GetName() 保護）。</summary>
+    public (string DatabaseName, string FolderPath, string WorkspaceName, string ExperimentName, string ProjectName, string DatasetName) GetOpenedWorkspaceExperimentBinding()
+    {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(GetOpenedWorkspaceExperimentBinding);
+
+        string dbName = string.Empty;
+        string folderPath = string.Empty;
+        string wsName = string.Empty;
+        string expName = string.Empty;
+        string projName = string.Empty;
+        string dsName = string.Empty;
+
+        if (_inca == null && System.Diagnostics.Process.GetProcessesByName("Inca").Length == 0)
+            return (dbName, folderPath, wsName, expName, projName, dsName);
+
+        dynamic? dbObj = null;
+        object? activeHw = null;
+        object? parentFld = null;
+        object? openedExp = null;
+        try
+        {
+            dynamic inca = EnsureIncaAppOnSta();
+            try { openedExp = inca.GetOpenedExperiment(); } catch { openedExp = null; }
+            if (openedExp == null)
+                return (dbName, folderPath, wsName, expName, projName, dsName);
+
+            try { expName = TryReadComObjectName(openedExp); } catch { expName = string.Empty; }
+            if (string.IsNullOrWhiteSpace(expName))
+                return (dbName, folderPath, wsName, expName, projName, dsName);
+
+            TryReadOpenedExperimentBinding(openedExp, out projName, out dsName);
+
+            try { dbObj = inca.GetCurrentDataBase(); } catch { }
+            if (dbObj != null)
+                dbName = TryReadComObjectName((object)dbObj);
+
+            if (dbObj != null)
+            {
+                try { activeHw = dbObj.GetActiveHardwareConfiguration(); } catch { }
+            }
+            if (activeHw == null)
+            {
+                try { activeHw = ((dynamic)openedExp).GetHardwareConfiguration(); } catch { }
+            }
+            if (activeHw != null)
+            {
+                wsName = TryReadComObjectName(activeHw);
+                if (!string.IsNullOrWhiteSpace(wsName))
+                {
+                    try
+                    {
+                        parentFld = ((dynamic)activeHw).GetParentFolder();
+                        if (parentFld != null)
+                            folderPath = Convert.ToString(((dynamic)parentFld).GetNameWithPath()) ?? TryReadComObjectName(parentFld);
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            SafeReleaseCom(openedExp);
+            SafeReleaseCom(parentFld);
+            SafeReleaseCom(activeHw);
+            SafeReleaseCom(dbObj);
+        }
+
+        return (dbName, folderPath, wsName, expName, projName, dsName);
+    }
+
     /// <summary>取得目前開啟中 Experiment 關聯的 Active Workspace 資料夾路徑與名稱（供第三層 WorkspaceBindingHistory 校準）。</summary>
     public (string DatabaseName, string FolderPath, string WorkspaceName, string ExperimentName) GetActiveWorkspaceContext()
     {
@@ -270,14 +342,30 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         dynamic? dbObj = null;
         object? activeHw = null;
         object? parentFld = null;
+        object? openedExp = null;
         try
         {
             dynamic inca = EnsureIncaAppOnSta();
+            if (string.IsNullOrWhiteSpace(expName) || string.Equals(expName, "Opened Experiment", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    openedExp = inca.GetOpenedExperiment();
+                    string realExpName = TryReadComObjectName(openedExp);
+                    if (!string.IsNullOrWhiteSpace(realExpName))
+                        expName = realExpName;
+                }
+                catch { }
+            }
             try { dbObj = inca.GetCurrentDataBase(); } catch { }
             if (dbObj != null)
             {
                 dbName = TryReadComObjectName((object)dbObj);
                 try { activeHw = dbObj.GetActiveHardwareConfiguration(); } catch { }
+                if (activeHw == null && openedExp != null)
+                {
+                    try { activeHw = ((dynamic)openedExp).GetHardwareConfiguration(); } catch { }
+                }
                 if (activeHw != null)
                 {
                     wsName = TryReadComObjectName(activeHw);
@@ -294,6 +382,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         catch { }
         finally
         {
+            SafeReleaseCom(openedExp);
             SafeReleaseCom(parentFld);
             SafeReleaseCom(activeHw);
             SafeReleaseCom(dbObj);
@@ -345,18 +434,29 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         if (!_sta.IsOnStaThread)
             return _sta.Invoke(HasOpenedExperiment);
 
+        int procCount = System.Diagnostics.Process.GetProcessesByName("Inca").Length;
         object? opened = null;
         try
         {
-            if (_inca == null && System.Diagnostics.Process.GetProcessesByName("Inca").Length == 0)
+            if (_inca == null && procCount == 0)
+            {
+                LogOpenedExpDiag(procCount, comReady: false, openedIsNull: true, ex: null);
                 return false;
+            }
 
             dynamic inca = EnsureIncaAppOnSta();
             opened = inca.GetOpenedExperiment();
-            return opened != null;
+            if (opened == null)
+            {
+                LogOpenedExpDiag(procCount, comReady: true, openedIsNull: true, ex: null);
+                return false;
+            }
+
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            LogOpenedExpDiag(procCount, comReady: _inca != null, openedIsNull: opened == null, ex: ex);
             _inca = null;
             return false;
         }
@@ -364,6 +464,18 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         {
             SafeReleaseCom(opened);
         }
+    }
+
+    private static void LogOpenedExpDiag(int procCount, bool comReady, bool openedIsNull, Exception? ex)
+    {
+        try
+        {
+            string logPath = Path.Combine(AppContext.BaseDirectory, "inca_perf_trace.csv");
+            string err = ex != null ? $"HResult=0x{ex.HResult:X8}; {ex.Message.Replace('\r', ' ').Replace('\n', ' ')}" : "None";
+            string line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},HasOpenedExperiment,IncaProc={procCount},ComReady={comReady},OpenedNull={openedIsNull},Error={err}{Environment.NewLine}";
+            File.AppendAllText(logPath, line);
+        }
+        catch { }
     }
 
     /// <summary>快速取得目前作用中的 INCA Database 名稱與本機資料庫目錄清單（不掃描資料夾樹，耗時 &lt; 0.2s）。</summary>
@@ -431,13 +543,14 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     public IncaDatabaseTreeInfo ScanIncaDatabaseTree(
         string? targetDatabaseName = null,
         IncaDatabaseTreeInfo? previousCache = null,
-        Action<int, int, int, int>? onProgress = null,
+        Action<int, int, int, int, string>? onProgress = null,
         CancellationToken ct = default,
         IReadOnlyList<string>? mruFolders = null,
-        Action<List<IncaExperimentEntry>, List<IncaProjectEntry>>? onMruBatchCompleted = null)
+        Action<List<IncaExperimentEntry>, List<IncaProjectEntry>>? onMruBatchCompleted = null,
+        bool lightweightStructureOnly = false)
     {
         if (!_sta.IsOnStaThread)
-            return _sta.Invoke(() => ScanIncaDatabaseTree(targetDatabaseName, previousCache, onProgress, ct, mruFolders, onMruBatchCompleted));
+            return _sta.Invoke(() => ScanIncaDatabaseTree(targetDatabaseName, previousCache, onProgress, ct, mruFolders, onMruBatchCompleted, lightweightStructureOnly));
 
         var info = new IncaDatabaseTreeInfo
         {
@@ -472,6 +585,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
 
         int deltaUpdated = 0;
+        LogScanPerfTrace("ScanIncaDatabaseTree_Start", $"db={targetDatabaseName ?? "<current>"}; hasPrev={previousCache != null}");
         dynamic inca = EnsureIncaAppOnSta();
         dynamic? dbObj = null;
         try
@@ -610,10 +724,16 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             int doneRoots = 0;
             var visitedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             long lastProgressTick = Environment.TickCount64;
-            onProgress?.Invoke(0, totalRoots, 0, 0);
+            LogScanPerfTrace("ScanIncaDatabaseTree_RootFoldersAcquired", $"totalRoots={totalRoots}; mruRoots={mruRootCount}; lightweight={lightweightStructureOnly}");
+            onProgress?.Invoke(0, totalRoots, 0, 0, string.Empty);
 
             foreach (object rootFolder in orderedRoots)
             {
+                string rootName = TryReadComObjectName(rootFolder);
+                LogScanPerfTrace("ScanIncaDatabaseTree_RootEnter", $"idx={doneRoots + 1}/{totalRoots}; name={rootName}");
+                if (doneRoots == 0)
+                    LogScanPerfTrace("ScanIncaDatabaseTree_FirstFolderStart", rootName);
+                onProgress?.Invoke(doneRoots + 1, totalRoots, info.Experiments.Count, info.Projects.Count, rootName);
                 try
                 {
                     if (ct.IsCancellationRequested)
@@ -630,7 +750,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         seenPrevProjects,
                         seenPrevExperiments,
                         ref deltaUpdated,
-                        ct);
+                        ct,
+                        lightweightStructureOnly);
                 }
                 catch
                 {
@@ -639,6 +760,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 finally
                 {
                     doneRoots++;
+                    if (doneRoots == 1)
+                        LogScanPerfTrace("ScanIncaDatabaseTree_FirstFolderDone", $"exps={info.Experiments.Count}; projs={info.Projects.Count}");
                     if (mruRootCount > 0 && doneRoots == mruRootCount && onMruBatchCompleted != null && !ct.IsCancellationRequested)
                     {
                         try
@@ -650,10 +773,10 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         catch { }
                     }
                     long nowTick = Environment.TickCount64;
-                    if (doneRoots == totalRoots || nowTick - lastProgressTick >= 300)
+                    if (doneRoots == totalRoots)
                     {
                         lastProgressTick = nowTick;
-                        onProgress?.Invoke(doneRoots, totalRoots, info.Experiments.Count, info.Projects.Count);
+                        onProgress?.Invoke(doneRoots, totalRoots, info.Experiments.Count, info.Projects.Count, rootName);
                     }
                     SafeReleaseCom(rootFolder);
                 }
@@ -698,6 +821,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
             info.DirectoryFingerprint = ComputeDatabaseDirectoryFingerprint(info.CurrentDatabaseName);
             info.DeltaUpdatedCount = deltaUpdated;
+            LogScanPerfTrace("ScanIncaDatabaseTree_End", $"exps={info.Experiments.Count}; projs={info.Projects.Count}; delta={deltaUpdated}");
         }
         finally
         {
@@ -835,7 +959,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     /// <summary>
     /// 針對單一指定資料夾即時解析所有 Project 的 Dataset 清單以及所有 Workspace / Experiment 的預設綁定（耗時約 0.1~0.2s）。
     /// </summary>
-    public (List<IncaProjectEntry> Projects, List<IncaExperimentEntry> Experiments) ResolveSingleFolderBindingsAndDatasets(
+    public (List<IncaProjectEntry> Projects, List<IncaExperimentEntry> Experiments, bool FolderFound) ResolveSingleFolderBindingsAndDatasets(
         string? databaseName,
         string folderPath)
     {
@@ -845,7 +969,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         var projsOut = new List<IncaProjectEntry>();
         var expsOut = new List<IncaExperimentEntry>();
         if (string.IsNullOrWhiteSpace(folderPath))
-            return (projsOut, expsOut);
+            return (projsOut, expsOut, false);
 
         dynamic inca = EnsureIncaAppOnSta();
         dynamic? dbObj = null;
@@ -866,37 +990,12 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 try { dbObj = inca.OpenDataBase(databaseName); } catch { }
             }
             if (dbObj == null)
-                return (projsOut, expsOut);
+                return (projsOut, expsOut, false);
 
             string cleanFolder = folderPath.Trim().Trim('\\', '/');
-            string[] parts = cleanFolder.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-            object? curr = null;
-            for (int i = 0; i < parts.Length; i++)
-            {
-                object? next = null;
-                try
-                {
-                    next = i == 0
-                        ? ((dynamic)dbObj).GetIncaFolder(parts[i])
-                        : ((dynamic)curr!).GetIncaSubFolder(parts[i]);
-                }
-                catch
-                {
-                    try
-                    {
-                        next = i == 0
-                            ? ((dynamic)dbObj).GetFolder(parts[i])
-                            : ((dynamic)curr!).GetSubFolder(parts[i]);
-                    }
-                    catch { }
-                }
-                if (curr != null) SafeReleaseCom(curr);
-                curr = next;
-                if (curr == null) break;
-            }
-            folderObj = curr;
+            folderObj = FindSubFolderByPath(dbObj, cleanFolder);
             if (folderObj == null)
-                return (projsOut, expsOut);
+                return (projsOut, expsOut, false);
 
             try { compsObj = ((dynamic)folderObj).GetAllDataBaseItems(); }
             catch { try { compsObj = ((dynamic)folderObj).GetAllComponents(); } catch { } }
@@ -989,7 +1088,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             SafeReleaseCom(dbObj);
         }
 
-        return (projsOut, expsOut);
+        return (projsOut, expsOut, true);
     }
 
     private static void ScanFolderRecursive(
@@ -1004,7 +1103,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         HashSet<string> seenPrevProjects,
         HashSet<string> seenPrevExperiments,
         ref int deltaUpdated,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool lightweightStructureOnly = false)
     {
         if (depth > 12 || folderObj == null || ct.IsCancellationRequested) return;
 
@@ -1018,7 +1118,12 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         if (!visitedPaths.Add(currentPath))
             return;
 
-        bool isEagerFolder = eagerResolveFolders.Contains(currentPath.Trim('\\', '/'));
+        var folderSw = System.Diagnostics.Stopwatch.StartNew();
+        LogScanPerfTrace("FolderEnter", $"path={currentPath}; depth={depth}");
+        try
+        {
+
+        bool isEagerFolder = !lightweightStructureOnly && eagerResolveFolders.Contains(currentPath.Trim('\\', '/'));
         var folderProjs = new List<FolderProjectHolder>();
         var folderItems = new List<FolderExpWsHolder>();
         object? compsObj = null;
@@ -1132,6 +1237,19 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                             defExp = prevExp.DefaultExperimentName;
                             stamp = prevExp.ItemStamp;
                             resolved = prevExp.BindingResolved;
+
+                            if (!lightweightStructureOnly && kind == "Workspace" && string.IsNullOrWhiteSpace(defExp))
+                            {
+                                object? directExp = null;
+                                try
+                                {
+                                    directExp = ((dynamic)comp).GetAssignedExperimentEnvironment();
+                                    if (directExp != null)
+                                        defExp = TryReadComObjectName(directExp);
+                                }
+                                catch { }
+                                finally { SafeReleaseCom(directExp); }
+                            }
                         }
                         else
                         {
@@ -1232,7 +1350,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                             seenPrevProjects,
                             seenPrevExperiments,
                             ref deltaUpdated,
-                            ct);
+                            ct,
+                            lightweightStructureOnly);
                     }
                 }
                 catch
@@ -1247,6 +1366,12 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         catch { }
         finally { if (subFoldersObj != null && Marshal.IsComObject(subFoldersObj)) SafeReleaseCom(subFoldersObj); }
+        }
+        finally
+        {
+            folderSw.Stop();
+            LogScanPerfTrace("FolderExit", $"path={currentPath}; ms={folderSw.ElapsedMilliseconds}");
+        }
     }
 
     private static void ResolveFolderBindingsViaOid(
@@ -1279,12 +1404,14 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
         // 快取單一資料夾內已查詢過的 Project Dataset OID 對照表，避免同目錄多個 Workspace 重複呼叫 DataSetForName
         var projDatasetOidCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        var folderResolveSw = System.Diagnostics.Stopwatch.StartNew();
 
         bool needExportAllLocalWorkspaces = folderItems.Any(x => x.ItemKind == "Experiment" && x.NeedsResolve);
         foreach (var ws in folderItems.Where(x => x.ItemKind == "Workspace"))
         {
             if (ct.IsCancellationRequested) break;
-            if (!ws.NeedsResolve && !needExportAllLocalWorkspaces) continue;
+            bool needWsExp = string.IsNullOrWhiteSpace(ws.DefaultExperimentName);
+            if (!ws.NeedsResolve && !needExportAllLocalWorkspaces && !needWsExp) continue;
 
             string boundProj = string.Empty;
             string boundDs = string.Empty;
@@ -1301,13 +1428,13 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             catch { }
             finally { SafeReleaseCom(directAssignedExp); }
 
-            if (ws.Oid.Length >= 27)
+            if (ws.Oid.Length >= 27 && folderResolveSw.ElapsedMilliseconds <= 2000)
             {
                 string tmpFile = Path.Combine(Path.GetTempPath(), $"inca_ws_{Guid.NewGuid():N}.exp");
                 try
                 {
                     ((dynamic)ws.ComObj).ExportToFile(tmpFile, false, false);
-                    if (File.Exists(tmpFile))
+                    if (File.Exists(tmpFile) && new FileInfo(tmpFile).Length < 2 * 1024 * 1024)
                     {
                         byte[] raw = File.ReadAllBytes(tmpFile);
                         byte[] prefix8 = DecodeIncaOid19(ws.Oid).Take(8).ToArray();
@@ -1376,9 +1503,11 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                             {
                                 var dsEntries = targetProjDatasets ?? ReadProjectDatasets(targetProjCom);
                                 int probed = 0;
-                                // 從後往前優先探測較新建立/上傳的 Dataset，一旦候選 OID 全數命中即提前結束
-                                for (int idx = dsEntries.Count - 1; idx >= 0 && probed < maxDatasetProbesPerProject; idx--)
+                                // 單一資料夾總解析時間上限 2000ms，避免大型 Project 造成掃描卡頓
+                                for (int idx = dsEntries.Count - 1; idx >= 0 && probed < maxDatasetProbesPerProject && !ct.IsCancellationRequested; idx--)
                                 {
+                                    if (folderResolveSw.ElapsedMilliseconds > 2000)
+                                        break;
                                     var dEntry = dsEntries[idx];
                                     string queryName = string.IsNullOrWhiteSpace(dEntry.FullDbPath) ? dEntry.Name : dEntry.FullDbPath;
                                     object? dso = null;
@@ -1419,6 +1548,43 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                             if (kv.Value >= 2 && expByOid27.TryGetValue(kv.Key, out var holders))
                                 linkedExps.AddRange(holders);
                         }
+
+                        // 若含中文路徑或編碼差異導致 OID 未完全命中，補充以 UTF-8 / Big5 (CP950) / UTF-16LE 比對實體檔內容
+                        if (string.IsNullOrWhiteSpace(boundProj))
+                        {
+                            var textProj = folderProjs.FirstOrDefault(p =>
+                                ContainsEncodedText(raw, p.Name) ||
+                                (!string.IsNullOrWhiteSpace(p.FullDbPath) && ContainsEncodedText(raw, p.FullDbPath)));
+                            if (textProj != null)
+                            {
+                                boundProj = textProj.Name;
+                                targetProjDatasets ??= textProj.Datasets;
+                            }
+                        }
+
+                        if (string.IsNullOrWhiteSpace(boundExp))
+                        {
+                            var textExp = folderItems.FirstOrDefault(x =>
+                                x.ItemKind == "Experiment" &&
+                                (ContainsEncodedText(raw, x.Name) ||
+                                 (!string.IsNullOrWhiteSpace(x.FullDbPath) && ContainsEncodedText(raw, x.FullDbPath))));
+                            if (textExp != null)
+                                boundExp = textExp.Name;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(boundDs) && targetProjDatasets != null && targetProjDatasets.Count > 0)
+                        {
+                            int bestOffset = -1;
+                            foreach (var dsEntry in targetProjDatasets)
+                            {
+                                int off = FindLastEncodedTextOffset(raw, dsEntry.Name);
+                                if (off > bestOffset)
+                                {
+                                    bestOffset = off;
+                                    boundDs = dsEntry.Name;
+                                }
+                            }
+                        }
                     }
                 }
                 catch { }
@@ -1431,12 +1597,42 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (string.IsNullOrWhiteSpace(boundExp) && linkedExps.Count > 0)
                 boundExp = linkedExps[0].Name;
 
+            // 若仍無 boundExp，從同資料夾 Experiment 的 GetHardwareConfiguration() 反查關聯到此 Workspace 的 Experiment
+            if (string.IsNullOrWhiteSpace(boundExp))
+            {
+                var hwMatchedExps = new List<FolderExpWsHolder>();
+                foreach (var expHolder in folderItems.Where(x => x.ItemKind == "Experiment"))
+                {
+                    object? hwObj = null;
+                    try
+                    {
+                        hwObj = ((dynamic)expHolder.ComObj).GetHardwareConfiguration();
+                        if (hwObj != null && string.Equals(TryReadComObjectName(hwObj), ws.Name, StringComparison.OrdinalIgnoreCase))
+                            hwMatchedExps.Add(expHolder);
+                    }
+                    catch { }
+                    finally { SafeReleaseCom(hwObj); }
+                }
+
+                if (hwMatchedExps.Count > 0)
+                {
+                    var projMatched = !string.IsNullOrWhiteSpace(boundProj)
+                        ? hwMatchedExps.FirstOrDefault(e => string.Equals(e.DefaultProjectName, boundProj, StringComparison.OrdinalIgnoreCase))
+                        : null;
+                    boundExp = (projMatched ?? hwMatchedExps[0]).Name;
+                }
+            }
+
             if (ws.NeedsResolve)
             {
                 ws.DefaultProjectName = boundProj;
                 ws.DefaultDatasetName = boundDs;
                 ws.DefaultExperimentName = boundExp;
                 ws.BindingResolved = true;
+            }
+            else if (string.IsNullOrWhiteSpace(ws.DefaultExperimentName) && !string.IsNullOrWhiteSpace(boundExp))
+            {
+                ws.DefaultExperimentName = boundExp;
             }
 
             foreach (var expHolder in linkedExps)
@@ -1670,12 +1866,20 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     private static List<IncaDatasetEntry> ReadProjectDatasets(object projectObj)
     {
         dynamic proj = projectObj;
+        string pName = TryReadComObjectName(projectObj);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        LogScanPerfTrace("GetAllDataSets_Start", $"proj={pName}");
         // 優先使用 GetAllDataSetNames() 直接回傳字串陣列，免去建立大量 COM RCW，速度提升 10 倍以上
         try
         {
             object? namesObj = proj.GetAllDataSetNames();
             var fast = ReadProjectDatasetNamesFromArray(namesObj);
-            if (fast.Count > 0) return fast;
+            if (fast.Count > 0)
+            {
+                sw.Stop();
+                LogScanPerfTrace("GetAllDataSets_Done", $"proj={pName}; mode=Names; count={fast.Count}; ms={sw.ElapsedMilliseconds}");
+                return fast;
+            }
         }
         catch { }
 
@@ -1685,9 +1889,17 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             try { dsArrObj = proj.GetAllDataSets(); }
             catch { try { dsArrObj = proj.AllDataSets(); } catch { } }
 
-            return ReadProjectDatasetsFromArray(dsArrObj);
+            var res = ReadProjectDatasetsFromArray(dsArrObj);
+            sw.Stop();
+            LogScanPerfTrace("GetAllDataSets_Done", $"proj={pName}; mode=ComArr; count={res.Count}; ms={sw.ElapsedMilliseconds}");
+            return res;
         }
-        catch { return new List<IncaDatasetEntry>(); }
+        catch
+        {
+            sw.Stop();
+            LogScanPerfTrace("GetAllDataSets_Done", $"proj={pName}; mode=Error; count=0; ms={sw.ElapsedMilliseconds}");
+            return new List<IncaDatasetEntry>();
+        }
         finally { if (dsArrObj != null && Marshal.IsComObject(dsArrObj)) SafeReleaseCom(dsArrObj); }
     }
 
@@ -1858,7 +2070,48 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         return Connect();
     }
 
-    private static object? FindItemBySubFolderPath(dynamic dbObj, string? folderPath, string itemName)
+    private static void LogScanPerfTrace(string stage, string detail)
+    {
+        try
+        {
+            string logPath = Path.Combine(Path.GetTempPath(), "inca_scan_trace.csv");
+            string safeDetail = (detail ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ');
+            using var sw = new StreamWriter(logPath, append: true, Encoding.UTF8);
+            sw.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff},{stage},{safeDetail}");
+            sw.Flush();
+        }
+        catch { }
+    }
+
+    private static bool ContainsEncodedText(byte[] raw, string? text)
+        => FindLastEncodedTextOffset(raw, text) >= 0;
+
+    private static int FindLastEncodedTextOffset(byte[] raw, string? text)
+    {
+        if (raw.Length == 0 || raw.Length >= 2 * 1024 * 1024 || string.IsNullOrWhiteSpace(text))
+            return -1;
+
+        int best = -1;
+        Encoding cp950;
+        try { cp950 = Encoding.GetEncoding(950); }
+        catch { cp950 = Encoding.UTF8; }
+
+        Encoding[] encodings = new[] { Encoding.UTF8, cp950, Encoding.Unicode };
+        foreach (var enc in encodings)
+        {
+            try
+            {
+                byte[] pattern = enc.GetBytes(text);
+                if (pattern.Length == 0 || pattern.Length > raw.Length) continue;
+                int idx = raw.AsSpan().LastIndexOf(pattern);
+                if (idx > best) best = idx;
+            }
+            catch { }
+        }
+        return best;
+    }
+
+    private static object? FindSubFolderByPath(dynamic dbObj, string? folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath)) return null;
 
@@ -1866,23 +2119,107 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         if (parts.Length == 0) return null;
 
         object? currentFolder = null;
-        var intermediateFolders = new List<object>();
         try
         {
-            try { currentFolder = dbObj.GetIncaFolder(parts[0]); }
-            catch { try { currentFolder = dbObj.GetFolder(parts[0]); } catch { } }
+            object? rootFoldersObj = null;
+            try { rootFoldersObj = dbObj.GetAllIncaFolders(); }
+            catch { try { rootFoldersObj = dbObj.GetAllFolders(); } catch { } }
+
+            foreach (object rf in EnumerateComCollection(rootFoldersObj))
+            {
+                bool keep = false;
+                try
+                {
+                    if (string.Equals(TryReadComObjectName(rf), parts[0], StringComparison.OrdinalIgnoreCase))
+                    {
+                        currentFolder = rf;
+                        keep = true;
+                        break;
+                    }
+                }
+                finally
+                {
+                    if (!keep) SafeReleaseCom(rf);
+                }
+            }
+            if (rootFoldersObj != null && Marshal.IsComObject(rootFoldersObj)) SafeReleaseCom(rootFoldersObj);
+
+            if (currentFolder == null)
+            {
+                try { currentFolder = dbObj.GetIncaFolder(parts[0]); }
+                catch { try { currentFolder = dbObj.GetFolder(parts[0]); } catch { } }
+            }
             if (currentFolder == null) return null;
-            intermediateFolders.Add(currentFolder);
 
             for (int i = 1; i < parts.Length; i++)
             {
                 object? next = null;
-                try { next = ((dynamic)currentFolder).GetSubFolder(parts[i]); }
-                catch { try { next = ((dynamic)currentFolder).GetIncaSubFolder(parts[i]); } catch { } }
-                if (next == null) return null;
-                intermediateFolders.Add(next);
+                object? subFoldersObj = null;
+                try
+                {
+                    try { subFoldersObj = ((dynamic)currentFolder).GetAllIncaSubFolders(); }
+                    catch
+                    {
+                        try { subFoldersObj = ((dynamic)currentFolder).GetAllSubFolders(); }
+                        catch
+                        {
+                            try { subFoldersObj = ((dynamic)currentFolder).GetSubFolders(); }
+                            catch { try { subFoldersObj = ((dynamic)currentFolder).GetFolders(); } catch { } }
+                        }
+                    }
+
+                    foreach (object sf in EnumerateComCollection(subFoldersObj))
+                    {
+                        bool keep = false;
+                        try
+                        {
+                            if (string.Equals(TryReadComObjectName(sf), parts[i], StringComparison.OrdinalIgnoreCase))
+                            {
+                                next = sf;
+                                keep = true;
+                                break;
+                            }
+                        }
+                        finally
+                        {
+                            if (!keep) SafeReleaseCom(sf);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (subFoldersObj != null && Marshal.IsComObject(subFoldersObj)) SafeReleaseCom(subFoldersObj);
+                }
+
+                if (next == null)
+                {
+                    try { next = ((dynamic)currentFolder).GetIncaSubFolder(parts[i]); }
+                    catch { try { next = ((dynamic)currentFolder).GetSubFolder(parts[i]); } catch { } }
+                }
+
+                SafeReleaseCom(currentFolder);
                 currentFolder = next;
+                if (currentFolder == null) return null;
             }
+
+            return currentFolder;
+        }
+        catch
+        {
+            SafeReleaseCom(currentFolder);
+            return null;
+        }
+    }
+
+    private static object? FindItemBySubFolderPath(dynamic dbObj, string? folderPath, string itemName)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return null;
+
+        object? currentFolder = FindSubFolderByPath(dbObj, folderPath);
+        if (currentFolder == null) return null;
+
+        try
+        {
 
             object? direct = null;
             try { direct = ((dynamic)currentFolder).GetDataBaseItem(itemName); }
@@ -1918,8 +2255,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         finally
         {
-            foreach (object f in intermediateFolders)
-                SafeReleaseCom(f);
+            SafeReleaseCom(currentFolder);
         }
 
         return null;
@@ -2451,6 +2787,47 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         finally { SafeReleaseCom(devices); }
     }
 
+    public Task DisconnectAsync() => _sta.RunAsync(() =>
+    {
+        Disconnect();
+        return true;
+    });
+
+    /// <summary>徹底釋放所有快取的 COM 物件指標並重設參考為 null，避免二次連線沿用殘留 RCW。</summary>
+    public void ResetComReferences()
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(ResetComReferences);
+            return;
+        }
+
+        foreach (var item in _calElementCache.Values)
+            SafeReleaseCom(item);
+        _calElementCache.Clear();
+
+        ReleaseMeasureDataItemCache();
+        foreach (var item in _measElementCache.Values)
+            SafeReleaseCom(item);
+        _measElementCache.Clear();
+
+        _activeMeasureLabels.Clear();
+        _slowSkipCounter.Clear();
+        _slowBackoffLevel.Clear();
+        _lastActiveLabelsRefreshUtc = DateTime.MinValue;
+        _cleanNameToIncaFullName.Clear();
+
+        SafeReleaseCom(_expEnvironment);
+        SafeReleaseCom(_experiment);
+        SafeReleaseCom(_inca);
+
+        _expEnvironment = null;
+        _experiment = null;
+        _inca = null;
+        _boundExperimentName = string.Empty;
+        _consecutiveValidateFails = 0;
+    }
+
     public void Disconnect()
     {
         if (!_sta.IsOnStaThread)
@@ -2468,25 +2845,64 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         WorkspaceName = string.Empty;
         DeviceNames.Clear();
 
-        foreach (var item in _calElementCache.Values)
-            SafeReleaseCom(item);
-        _calElementCache.Clear();
+        ResetComReferences();
+    }
 
-        ReleaseMeasureDataItemCache();
-        foreach (var item in _measElementCache.Values)
-            SafeReleaseCom(item);
-        _measElementCache.Clear();
-        _activeMeasureLabels.Clear();
-        _lastActiveLabelsRefreshUtc = DateTime.MinValue;
+    /// <summary>輕量心跳檢查：驗證 INCA 目前開啟的 Experiment 是否仍存活且名稱與已連線目標一致。</summary>
+    public bool IsExperimentStillAlive(out string reason)
+    {
+        reason = string.Empty;
+        if (!IsConnected || _inca == null || _experiment == null)
+        {
+            reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+            return false;
+        }
 
-        SafeReleaseCom(_expEnvironment);
-        SafeReleaseCom(_experiment);
-        SafeReleaseCom(_inca);
+        object? activeExpObj = null;
+        try
+        {
+            dynamic incaApp = _inca!;
+            activeExpObj = incaApp.GetOpenedExperiment();
+            if (activeExpObj == null)
+            {
+                reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+                return false;
+            }
 
-        _expEnvironment = null;
-        _experiment = null;
-        _inca = null;
-        _boundExperimentName = string.Empty;
+            string? currentName = Convert.ToString(((dynamic)activeExpObj).GetName());
+            if (string.IsNullOrWhiteSpace(currentName))
+            {
+                reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_boundExperimentName) &&
+                !string.Equals(currentName.Trim(), _boundExperimentName.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"偵測到 INCA Experiment 已切換為「{currentName}」，已自動斷線。";
+                return false;
+            }
+
+            _consecutiveValidateFails = 0;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            int hr = ex.HResult;
+            bool isBusyRetry = hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A);
+            if (isBusyRetry && _consecutiveValidateFails < 2)
+            {
+                _consecutiveValidateFails++;
+                return true;
+            }
+
+            reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+            return false;
+        }
+        finally
+        {
+            SafeReleaseCom(activeExpObj);
+        }
     }
 
     private int _validateTickCounter;
@@ -2514,18 +2930,21 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     return false;
                 }
 
-                if (!string.IsNullOrWhiteSpace(_boundExperimentName))
+                string? currentName = Convert.ToString(((dynamic)activeExpObj).GetName());
+                if (string.IsNullOrWhiteSpace(currentName))
                 {
-                    string? currentName = null;
-                    try { currentName = Convert.ToString(((dynamic)activeExpObj).GetName()); } catch { }
-                    if (!string.IsNullOrWhiteSpace(currentName) &&
-                        !string.Equals(currentName, _boundExperimentName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
-                        ForceDisconnectSilently();
-                        ExperimentDetached?.Invoke(reason);
-                        return false;
-                    }
+                    reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+                    ForceDisconnectSilently();
+                    ExperimentDetached?.Invoke(reason);
+                    return false;
+                }
+                if (!string.IsNullOrWhiteSpace(_boundExperimentName) &&
+                    !string.Equals(currentName.Trim(), _boundExperimentName.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
+                    ForceDisconnectSilently();
+                    ExperimentDetached?.Invoke(reason);
+                    return false;
                 }
             }
 
@@ -2561,28 +2980,17 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
     private void ForceDisconnectSilently()
     {
-        // 偵測到 INCA 端關閉 Experiment 或 COM 中斷時，立即切換旗標並清空參考，避免對已斷開的 RCW 進行阻塞式 Release
+        // 偵測到 INCA 端關閉 Experiment 或 COM 中斷時，立即切換旗標並徹底釋放所有 COM 參考
         IsMonitoring = false;
         IsConnected = false;
         IsWorkingPage = true;
         IsMeasuring = false;
         IsIncaRecording = false;
         ExperimentName = string.Empty;
-        _boundExperimentName = string.Empty;
-        _consecutiveValidateFails = 0;
+        WorkspaceName = string.Empty;
+        DeviceNames.Clear();
 
-        _measDataItemCache.Clear();
-        _measElementCache.Clear();
-        _activeMeasureLabels.Clear();
-        _slowSkipCounter.Clear();
-        _slowBackoffLevel.Clear();
-        _lastActiveLabelsRefreshUtc = DateTime.MinValue;
-        _cleanNameToIncaFullName.Clear();
-        _calElementCache.Clear();
-
-        _expEnvironment = null;
-        _experiment = null;
-        _inca = null;
+        ResetComReferences();
     }
 
     // =========================================================================

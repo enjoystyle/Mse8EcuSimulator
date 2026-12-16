@@ -36,7 +36,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private bool _autoPauseOnIncaStop;
     private DateTime _lastIncaStatusCheckUtc = DateTime.MinValue;
 
-    [ObservableProperty] private bool _isIncaConnected;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanExecuteDatasetOp))]
+    private bool _isIncaConnected;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanExecuteDatasetOp))]
+    private bool _isDatasetOpInProgress;
+    public bool CanExecuteDatasetOp => IsIncaConnected && !IsDatasetOpInProgress;
     [ObservableProperty] private bool _isConnectingInca;
     [ObservableProperty] private int _connectProgressValue;
     [ObservableProperty] private string _connectProgressText = string.Empty;
@@ -721,6 +727,145 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             ConnectProgressValue = 0;
             ConnectProgressText = string.Empty;
             ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private DateTime _lastSaveAsCompletedUtc = DateTime.MinValue;
+
+    [RelayCommand]
+    private async Task SaveAsNewDatasetAsync()
+    {
+        if (IsDatasetOpInProgress || (DateTime.UtcNow - _lastSaveAsCompletedUtc).TotalSeconds < 2.0)
+            return;
+        if (!IsIncaConnected || !_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先連線至 INCA Experiment。";
+            return;
+        }
+
+        IsDatasetOpInProgress = true;
+        try
+        {
+            try
+            {
+                string tracePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "inca_saveas_trace.log");
+                System.IO.File.AppendAllText(tracePath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] VM.SaveAsNewDatasetAsync entry | wp={IncaWpName}{Environment.NewLine}{Environment.StackTrace}{Environment.NewLine}");
+            }
+            catch { }
+            var dlg = new Views.DatasetActionDialog(IncaWpName)
+            {
+                Owner = Application.Current?.MainWindow
+            };
+            if (dlg.ShowDialog() != true)
+                return;
+
+            string newName = dlg.NewDatasetName;
+            bool switchToWp = dlg.SwitchToWpAfterSave;
+            StatusMessage = $"正在另存新 Dataset「{newName}」...";
+
+            var res = await _incaTarget.RunOnStaAsync(() => _incaTarget.SaveAsNewDataset(newName, switchToWp));
+            StatusMessage = res.Message;
+            if (!res.Success)
+            {
+                MessageBox.Show(res.Message, "另存 Dataset", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (switchToWp)
+            {
+                var pageDetails = await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.GetProjectAndPageDetails(out string proj, out string wpN, out string rpN, out bool wp);
+                    return (proj, wpN, rpN, wp);
+                });
+                IncaWpName = pageDetails.wpN;
+                IncaRpName = pageDetails.rpN;
+                IncaDatasetName = pageDetails.wp ? pageDetails.wpN : pageDetails.rpN;
+                if (!string.IsNullOrWhiteSpace(pageDetails.proj))
+                {
+                    LoadedFileName = string.IsNullOrWhiteSpace(pageDetails.wpN)
+                        ? $"{pageDetails.proj} ({_allParameters.Count} 參數)"
+                        : $"{pageDetails.proj} ({_allParameters.Count} 參數) | WP: {pageDetails.wpN}";
+                }
+                UpdateMemoryPageBadge(connected: true, isWorkingPage: pageDetails.wp);
+                if (!string.IsNullOrEmpty(SelectedParameterName))
+                    LoadSelectedParameterToEditor(SelectedParameterName);
+            }
+        }
+        finally
+        {
+            _lastSaveAsCompletedUtc = DateTime.UtcNow;
+            IsDatasetOpInProgress = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task SwitchActiveDatasetAsync()
+    {
+        if (IsDatasetOpInProgress)
+            return;
+        if (!IsIncaConnected || !_incaTarget.IsConnected)
+        {
+            StatusMessage = "請先連線至 INCA Experiment。";
+            return;
+        }
+
+        IsDatasetOpInProgress = true;
+        try
+        {
+            StatusMessage = "正在讀取目前 Project 的 Dataset 清單...";
+            var projInfo = await _incaTarget.RunOnStaAsync(() => _incaTarget.GetOpenedExperimentProjectDatasets());
+            if (projInfo.Datasets.Count == 0)
+            {
+                StatusMessage = "⚠️ 目前 Project 下找不到可切換的 Dataset。";
+                return;
+            }
+
+            var dlg = new Views.DatasetActionDialog(projInfo.ProjectName, projInfo.Datasets, IncaWpName)
+            {
+                Owner = Application.Current?.MainWindow
+            };
+            if (dlg.ShowDialog() != true)
+            {
+                StatusMessage = "已取消切換 Dataset。";
+                return;
+            }
+
+            bool asWp = dlg.TargetAsWorkingPage;
+            string targetDs = dlg.SelectedDataset != null
+                ? (string.IsNullOrWhiteSpace(dlg.SelectedDataset.FullDbPath) ? dlg.SelectedDataset.Name : dlg.SelectedDataset.FullDbPath)
+                : string.Empty;
+
+            StatusMessage = asWp ? $"正在切換 Working Dataset 為「{dlg.SelectedDataset?.Name}」..." : "正在切換至 Reference Page...";
+            var res = await _incaTarget.RunOnStaAsync(() => _incaTarget.SwitchActiveDataset(targetDs, asWp));
+            StatusMessage = res.Message;
+            if (!res.Success)
+            {
+                MessageBox.Show(res.Message, "切換 Dataset", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var pageDetails = await _incaTarget.RunOnStaAsync(() =>
+            {
+                _incaTarget.GetProjectAndPageDetails(out string proj, out string wpN, out string rpN, out bool wp);
+                return (proj, wpN, rpN, wp);
+            });
+            IncaWpName = pageDetails.wpN;
+            IncaRpName = pageDetails.rpN;
+            IncaDatasetName = pageDetails.wp ? pageDetails.wpN : pageDetails.rpN;
+            if (!string.IsNullOrWhiteSpace(pageDetails.proj))
+            {
+                LoadedFileName = string.IsNullOrWhiteSpace(pageDetails.wpN)
+                    ? $"{pageDetails.proj} ({_allParameters.Count} 參數)"
+                    : $"{pageDetails.proj} ({_allParameters.Count} 參數) | WP: {pageDetails.wpN}";
+            }
+            UpdateMemoryPageBadge(connected: true, isWorkingPage: pageDetails.wp);
+            if (!string.IsNullOrEmpty(SelectedParameterName))
+                LoadSelectedParameterToEditor(SelectedParameterName);
+        }
+        finally
+        {
+            IsDatasetOpInProgress = false;
         }
     }
 

@@ -2812,6 +2812,461 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         finally { SafeReleaseCom(devices); }
     }
 
+    private static void LogDatasetOp(string message)
+    {
+        try
+        {
+            string logPath = Path.Combine(Path.GetTempPath(), "inca_dataset_ops.log");
+            File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    private static object? ResolveDbItemByPath(object? dbObjRaw, string? fullPath)
+    {
+        if (dbObjRaw == null || string.IsNullOrWhiteSpace(fullPath))
+            return null;
+
+        dynamic dbObj = dbObjRaw;
+        string trimmed = fullPath.Trim().Trim('\\');
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return null;
+
+        try
+        {
+            object? direct = dbObj.GetItem(fullPath);
+            if (direct != null) return direct;
+        }
+        catch { }
+
+        if (!string.Equals(trimmed, fullPath, StringComparison.Ordinal))
+        {
+            try
+            {
+                object? directTrimmed = dbObj.GetItem(trimmed);
+                if (directTrimmed != null) return directTrimmed;
+            }
+            catch { }
+        }
+
+        string[] parts = trimmed.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return null;
+
+        string dbName = TryReadComObjectName(dbObjRaw);
+        int startIdx = (!string.IsNullOrWhiteSpace(dbName) && string.Equals(parts[0], dbName, StringComparison.OrdinalIgnoreCase)) ||
+                       string.Equals(parts[0], "DB", StringComparison.OrdinalIgnoreCase)
+            ? 1
+            : 0;
+
+        for (int s = startIdx; s <= Math.Min(1, parts.Length - 1); s++)
+        {
+            string leaf = parts[^1];
+            string folderPath = parts.Length - s > 1
+                ? string.Join("\\", parts[s..^1])
+                : string.Empty;
+
+            object? found = FindItemBySubFolderPath(dbObj, folderPath, leaf);
+            if (found != null) return found;
+
+            if (!string.IsNullOrEmpty(folderPath))
+            {
+                try
+                {
+                    found = dbObj.GetItemInFolder(leaf, folderPath);
+                    if (found != null) return found;
+                }
+                catch { }
+            }
+
+            try
+            {
+                string relPath = string.Join("\\", parts[s..]);
+                found = dbObj.GetItem(relPath);
+                if (found != null) return found;
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    /// <summary>在 STA 執行緒即時解析目前 INCA 開啟中 Experiment 的標定裝置、Project、父資料夾與 Working/Reference DataSet。</summary>
+    private bool ResolveActiveCalibrationContextOnSta(
+        bool requireWorkingDataSet,
+        out object? expObj,
+        out object? dbObj,
+        out object? devObj,
+        out object? projObj,
+        out object? parentFolderObj,
+        out object? wpObj,
+        out string projPath,
+        out string wpPath,
+        out string errorMsg)
+    {
+        expObj = null;
+        dbObj = null;
+        devObj = null;
+        projObj = null;
+        parentFolderObj = null;
+        wpObj = null;
+        projPath = string.Empty;
+        wpPath = string.Empty;
+        errorMsg = string.Empty;
+
+        dynamic? inca = EnsureIncaAppOnSta();
+        if (inca == null)
+        {
+            errorMsg = "無法連接 INCA COM 應用程式。";
+            LogDatasetOp($"ResolveContext failed: {errorMsg}");
+            return false;
+        }
+
+        try { expObj = inca.GetOpenedExperiment(); } catch (Exception ex) { LogDatasetOp($"GetOpenedExperiment ex: {ex.Message}"); }
+        if (expObj == null && _experiment != null)
+        {
+            try
+            {
+                string cachedName = TryReadComObjectName(_experiment);
+                if (!string.IsNullOrWhiteSpace(cachedName))
+                    expObj = _experiment;
+            }
+            catch { }
+        }
+        if (expObj == null)
+        {
+            errorMsg = "目前 INCA 尚未開啟 Experiment。";
+            LogDatasetOp($"ResolveContext failed: {errorMsg}");
+            return false;
+        }
+
+        try { dbObj = inca.GetCurrentDataBase(); } catch (Exception ex) { LogDatasetOp($"GetCurrentDataBase ex: {ex.Message}"); }
+
+        var diag = new System.Text.StringBuilder();
+        string expName = TryReadComObjectName(expObj);
+        string dbName = dbObj != null ? TryReadComObjectName(dbObj) : "(null)";
+        diag.Append($"Exp={expName}, DB={dbName}");
+
+        dynamic? devices = null;
+        try
+        {
+            devices = ((dynamic)expObj).GetAllDevices();
+            if (devices is Array devArr)
+            {
+                var candidates = new List<object>();
+                foreach (object? item in devArr)
+                {
+                    if (item != null) candidates.Add(item);
+                }
+
+                // 優先檢查 XCP/ETK 裝置，其次檢查其餘任何具備 Project/Dataset 路徑的裝置
+                var ordered = candidates
+                    .OrderByDescending(d =>
+                    {
+                        string n = TryReadComObjectName(d);
+                        return n.Contains("XCP", StringComparison.OrdinalIgnoreCase) ||
+                               n.Contains("ETK", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .ToList();
+
+                foreach (object item in ordered)
+                {
+                    if (devObj != null)
+                        continue;
+
+                    string dName = TryReadComObjectName(item);
+                    string curProjPath = string.Empty;
+                    string curWpPath = string.Empty;
+                    string curRpPath = string.Empty;
+                    object? curProjObj = null;
+                    object? curWpObj = null;
+                    object? curParentObj = null;
+
+                    try
+                    {
+                        dynamic dev = item;
+                        try { curProjPath = Convert.ToString(dev.GetProjectDataBasePath()) ?? string.Empty; } catch (Exception ex) { diag.Append($" | [{dName}] GetProjectDataBasePath ex={ex.Message}"); }
+                        try { curWpPath = Convert.ToString(dev.GetWorkingDataSetDataBasePath()) ?? string.Empty; } catch (Exception ex) { diag.Append($" | [{dName}] GetWorkingDataSetDataBasePath ex={ex.Message}"); }
+                        try { curRpPath = Convert.ToString(dev.GetReferenceDataSetDataBasePath()) ?? string.Empty; } catch { }
+
+                        diag.Append($" | [{dName}] projPath='{curProjPath}' wpPath='{curWpPath}' rpPath='{curRpPath}'");
+
+                        if (string.IsNullOrWhiteSpace(curProjPath) && string.IsNullOrWhiteSpace(curWpPath))
+                            continue;
+
+                        curProjObj = ResolveDbItemByPath(dbObj, curProjPath);
+                        curWpObj = ResolveDbItemByPath(dbObj, curWpPath);
+
+                        if (curWpObj == null && curProjObj != null && !string.IsNullOrWhiteSpace(curWpPath))
+                        {
+                            string wpLeaf = ExtractIncaDbLeafName(curWpPath);
+                            if (!string.IsNullOrWhiteSpace(wpLeaf))
+                            {
+                                try { curWpObj = ((dynamic)curProjObj).DataSetForName(wpLeaf); } catch { }
+                            }
+                        }
+                        if (curProjObj == null && curWpObj != null)
+                        {
+                            try { curProjObj = ((dynamic)curWpObj).GetProject(); } catch { }
+                        }
+
+                        if (curWpObj != null)
+                        {
+                            try { curParentObj = ((dynamic)curWpObj).GetParentFolder(); } catch { }
+                            if (curParentObj == null)
+                            {
+                                try { curParentObj = ((dynamic)curWpObj).GetParent(); } catch { }
+                            }
+                        }
+
+                        bool matched = curProjObj != null && (!requireWorkingDataSet || curWpObj != null);
+                        if (matched)
+                        {
+                            devObj = item;
+                            projObj = curProjObj;
+                            wpObj = curWpObj;
+                            parentFolderObj = curParentObj;
+                            projPath = curProjPath;
+                            wpPath = curWpPath;
+                            continue;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        diag.Append($" | [{dName}] ex={ex.Message}");
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            diag.Append($" | GetAllDevices ex={ex.Message}");
+        }
+
+        if (devObj != null && projObj != null && (!requireWorkingDataSet || wpObj != null))
+            return true;
+
+        parentFolderObj = null;
+        wpObj = null;
+        projObj = null;
+        devObj = null;
+        dbObj = null;
+        expObj = null;
+
+        errorMsg = requireWorkingDataSet
+            ? "無法取得目前 Working Dataset 或所屬 Project。"
+            : "無法取得目前裝置對應的 Project。";
+        LogDatasetOp($"ResolveContext failed (requireWP={requireWorkingDataSet}): {diag}");
+        return false;
+    }
+
+    /// <summary>取得目前已連線 Experiment 對應標定裝置所屬 Project 的完整 Dataset 清單。</summary>
+    public (string ProjectName, List<IncaDatasetEntry> Datasets) GetOpenedExperimentProjectDatasets()
+    {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(GetOpenedExperimentProjectDatasets);
+
+        object? expObj = null, dbObj = null, devObj = null, projObj = null, parentFolderObj = null, wpObj = null;
+        try
+        {
+            if (!ResolveActiveCalibrationContextOnSta(false, out expObj, out dbObj, out devObj, out projObj, out parentFolderObj, out wpObj, out string projPath, out _, out _))
+                return (string.Empty, new List<IncaDatasetEntry>());
+
+            string projName = TryReadComObjectName(projObj);
+            if (string.IsNullOrWhiteSpace(projName))
+                projName = ExtractIncaDbLeafName(projPath);
+            var datasets = ReadProjectDatasets(projObj!);
+            return (projName, datasets);
+        }
+        catch (Exception ex)
+        {
+            LogDatasetOp($"GetOpenedExperimentProjectDatasets ex: {ex.Message}");
+            return (string.Empty, new List<IncaDatasetEntry>());
+        }
+    }
+
+    private static void LogSaveAsTrace(string message)
+    {
+        try
+        {
+            string logPath = Path.Combine(Path.GetTempPath(), "inca_saveas_trace.log");
+            File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}");
+        }
+        catch { }
+    }
+
+    private int _datasetOpInProgress;
+    private string _lastSaveAsSourcePath = string.Empty;
+    private DateTime _lastSaveAsTimestampUtc = DateTime.MinValue;
+
+    /// <summary>透過 INCA COM DataSet.CopyToFolder() / Copy() / Duplicate() 另存新 Dataset，並可選擇立即切換為目前 Working Dataset。</summary>
+    public (bool Success, string Message, string NewDatasetPath) SaveAsNewDataset(string newDatasetName, bool switchToWorkingPage)
+    {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(() => SaveAsNewDataset(newDatasetName, switchToWorkingPage));
+
+        if (Interlocked.CompareExchange(ref _datasetOpInProgress, 1, 0) != 0)
+            return (false, "Dataset 操作進行中，請勿重複執行。", string.Empty);
+
+        try
+        {
+            return SaveAsNewDatasetCore(newDatasetName, switchToWorkingPage);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _datasetOpInProgress, 0);
+        }
+    }
+
+    private (bool Success, string Message, string NewDatasetPath) SaveAsNewDatasetCore(string newDatasetName, bool switchToWorkingPage)
+    {
+
+        string cleanName = (newDatasetName ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cleanName))
+            return (false, "請輸入新的 Dataset 名稱。", string.Empty);
+
+        if (IsMeasurementRunning())
+            return (false, "量測進行中，無法另存 Dataset，請先停止量測。", string.Empty);
+
+        object? expObj = null, dbObj = null, devObj = null, projObj = null, parentFolderObj = null, wpObj = null;
+        object? existObj = null, dupObj = null;
+        try
+        {
+            if (!ResolveActiveCalibrationContextOnSta(true, out expObj, out dbObj, out devObj, out projObj, out parentFolderObj, out wpObj, out _, out string wpPath, out string err))
+                return (false, err, string.Empty);
+
+            LogSaveAsTrace($"COM.SaveAsNewDatasetCore | newName={cleanName} | wpPath={wpPath}{Environment.NewLine}{Environment.StackTrace}");
+            if ((DateTime.UtcNow - _lastSaveAsTimestampUtc).TotalSeconds < 2.0 &&
+                string.Equals(_lastSaveAsSourcePath, wpPath, StringComparison.OrdinalIgnoreCase))
+            {
+                LogSaveAsTrace($"BLOCKED duplicate SaveAs within 2s | newName={cleanName} | wpPath={wpPath}");
+                return (false, "2 秒內偵測到重複的另存請求，已自動阻擋。", string.Empty);
+            }
+
+            try { existObj = ((dynamic)projObj!).DataSetForName(cleanName); } catch { }
+            if (existObj != null)
+                return (false, $"Dataset「{cleanName}」已存在，請改用其他名稱。", string.Empty);
+
+            dupObj = ((dynamic)wpObj!).Duplicate();
+            LogSaveAsTrace($"Duplicate returned {(dupObj == null ? "null" : "object")}");
+            if (dupObj == null)
+                return (false, "INCA DataSet.Duplicate() 失敗（未回傳新物件）。", string.Empty);
+
+            try
+            {
+                ((dynamic)dupObj).SetName(cleanName);
+            }
+            catch (Exception renameEx)
+            {
+                LogSaveAsTrace($"SetName ex: {renameEx.Message}");
+                return (false, $"已複製但重新命名為「{cleanName}」失敗：{renameEx.Message}", string.Empty);
+            }
+
+            _lastSaveAsSourcePath = wpPath;
+            _lastSaveAsTimestampUtc = DateTime.UtcNow;
+
+            string newFullPath = cleanName;
+            try
+            {
+                string p = Convert.ToString(((dynamic)dupObj).GetNameWithPath()) ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(p)) newFullPath = p;
+            }
+            catch { }
+
+            if (switchToWorkingPage)
+            {
+                dynamic dev = devObj!;
+                bool ok = Convert.ToBoolean(dev.SetWorkingDataSet((dynamic)dupObj));
+                if (!ok)
+                    return (false, $"已另存「{cleanName}」，但切換為 Working Dataset 失敗。", newFullPath);
+                try { dev.SwitchToWorkingPage(); } catch { }
+                IsWorkingPage = true;
+                foreach (var ce in _calElementCache.Values) SafeReleaseCom(ce);
+                _calElementCache.Clear();
+                RefreshOpenedExperimentBinding();
+                return (true, $"✅ 已另存新 Dataset「{cleanName}」並切換為目前 WP", newFullPath);
+            }
+
+            return (true, $"✅ 已另存新 Dataset「{cleanName}」", newFullPath);
+        }
+        catch (Exception ex)
+        {
+            LogDatasetOp($"SaveAsNewDataset ex: {ex.Message}");
+            return (false, $"另存 Dataset 失敗：{ex.Message}", string.Empty);
+        }
+    }
+
+    /// <summary>在不關閉 Experiment 的前提下，切換已開啟 Experiment 的 Working Dataset (WP) 或 Reference Page。</summary>
+    public (bool Success, string Message) SwitchActiveDataset(string datasetPathOrName, bool asWorkingPage = true)
+    {
+        if (!_sta.IsOnStaThread)
+            return _sta.Invoke(() => SwitchActiveDataset(datasetPathOrName, asWorkingPage));
+
+        string targetQuery = (datasetPathOrName ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(targetQuery))
+            return (false, "請選擇要切換的目標 Dataset。");
+
+        if (IsMeasurementRunning())
+            return (false, "量測進行中，無法切換 Dataset，請先停止量測。");
+
+        object? expObj = null, dbObj = null, devObj = null, projObj = null, parentFolderObj = null, wpObj = null;
+        object? dsObj = null;
+        try
+        {
+            if (!ResolveActiveCalibrationContextOnSta(false, out expObj, out dbObj, out devObj, out projObj, out parentFolderObj, out wpObj, out string projPath, out _, out string err))
+                return (false, err);
+
+            dynamic dev = devObj!;
+            if (!asWorkingPage)
+            {
+                try { dev.SwitchToReferencePage(); }
+                catch (Exception rpEx) { return (false, $"切換 Reference Page 失敗：{rpEx.Message}"); }
+                IsWorkingPage = false;
+                foreach (var ce in _calElementCache.Values) SafeReleaseCom(ce);
+                _calElementCache.Clear();
+                RefreshOpenedExperimentBinding();
+                return (true, "✅ 已切換至 Reference Page (RP)");
+            }
+
+            dsObj = ResolveDbItemByPath(dbObj, targetQuery);
+            if (dsObj == null && !string.IsNullOrWhiteSpace(projPath) && !targetQuery.StartsWith(projPath, StringComparison.OrdinalIgnoreCase))
+            {
+                dsObj = ResolveDbItemByPath(dbObj, $"{projPath.TrimEnd('\\')}\\{targetQuery.TrimStart('\\')}");
+            }
+            if (dsObj == null)
+            {
+                try { dsObj = ((dynamic)projObj!).DataSetForName(targetQuery); } catch { }
+            }
+            if (dsObj == null)
+            {
+                string leaf = ExtractIncaDbLeafName(targetQuery);
+                if (!string.IsNullOrWhiteSpace(leaf) && !string.Equals(leaf, targetQuery, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { dsObj = ((dynamic)projObj!).DataSetForName(leaf); } catch { }
+                }
+            }
+            if (dsObj == null)
+                return (false, $"在 Project 中找不到 Dataset：{targetQuery}");
+
+            bool ok = Convert.ToBoolean(dev.SetWorkingDataSet((dynamic)dsObj));
+            if (!ok)
+                return (false, $"INCA SetWorkingDataSet 失敗（請確認非唯讀或硬體狀態允許切換）。");
+
+            try { dev.SwitchToWorkingPage(); } catch { }
+            IsWorkingPage = true;
+            foreach (var ce in _calElementCache.Values) SafeReleaseCom(ce);
+            _calElementCache.Clear();
+            RefreshOpenedExperimentBinding();
+            string dsDisplay = TryReadComObjectName(dsObj);
+            return (true, $"✅ 已切換 Working Dataset (WP) 為：{dsDisplay}");
+        }
+        catch (Exception ex)
+        {
+            LogDatasetOp($"SwitchActiveDataset ex: {ex.Message}");
+            return (false, $"切換 Dataset 失敗：{ex.Message}");
+        }
+    }
+
     public Task DisconnectAsync() => _sta.RunAsync(() =>
     {
         Disconnect();
@@ -2853,6 +3308,9 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         _consecutiveValidateFails = 0;
         _consecutiveAliveFails = 0;
         _connectedUtc = DateTime.MinValue;
+        _lastSaveAsSourcePath = string.Empty;
+        _lastSaveAsTimestampUtc = DateTime.MinValue;
+        Interlocked.Exchange(ref _datasetOpInProgress, 0);
     }
 
     public void Disconnect()

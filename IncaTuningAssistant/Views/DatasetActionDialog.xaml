@@ -1,0 +1,56 @@
+<Window x:Class="Mse8EcuSimulator.Views.DatasetActionDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Dataset 操作"
+        Height="460" Width="560"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        Background="#F4F6F9">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 另存新 Dataset 模式 -->
+        <StackPanel x:Name="SaveAsPanel" Grid.Row="0" Visibility="Collapsed" Margin="0,0,0,10">
+            <TextBlock x:Name="SaveAsHeaderText" Text="另存目前 Working Dataset 為新 Dataset：" FontWeight="Bold" FontSize="13" Foreground="#0F172A" Margin="0,0,0,8"/>
+            <TextBlock Text="新 Dataset 名稱：" Foreground="#475569" Margin="0,0,0,4"/>
+            <TextBox x:Name="NewDatasetNameBox" Padding="6,5" FontFamily="Consolas" FontSize="13" Margin="0,0,0,10"/>
+            <CheckBox x:Name="SwitchAfterSaveCheck" Content="另存後立即切換為目前 Working Dataset (WP)" IsChecked="True" FontWeight="SemiBold" Foreground="#1E293B"/>
+        </StackPanel>
+
+        <!-- 切換 Dataset 模式 -->
+        <Grid x:Name="SwitchPanel" Grid.Row="1" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+                <TextBlock Text="目標頁面：" VerticalAlignment="Center" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,10,0"/>
+                <RadioButton x:Name="WpRadio" Content="Working Page (WP)" IsChecked="True" VerticalAlignment="Center" Margin="0,0,14,0" Checked="OnPageModeChanged"/>
+                <RadioButton x:Name="RpRadio" Content="Reference Page (RP)" VerticalAlignment="Center" Checked="OnPageModeChanged"/>
+            </StackPanel>
+            <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                <TextBlock Text="過濾：" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,6,0"/>
+                <TextBox x:Name="FilterBox" TextChanged="OnFilterTextChanged" Padding="5,4" ToolTip="輸入子資料夾或 Dataset 名稱過濾"/>
+            </DockPanel>
+            <ListBox x:Name="DatasetListBox" Grid.Row="2" BorderBrush="#CBD5E1" MouseDoubleClick="OnListDoubleClick">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding DisplayName}" FontFamily="Consolas" FontSize="12" Padding="3,2"/>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Grid>
+
+        <!-- 底部按鈕 -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="取消" IsCancel="True" Width="88" Padding="8,6" Margin="0,0,8,0"/>
+            <Button x:Name="ConfirmBtn" Content="確定" IsDefault="True" Click="OnConfirmClick"
+                    Width="104" Padding="8,6" Background="#2563EB" Foreground="White" FontWeight="Bold" BorderThickness="0"/>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -584,21 +584,37 @@ public partial class IncaLauncherDialog : Window
         try
         {
             StatusText.Text = "⚡ 快取秒開：正在背景比對 INCA 資料庫變更...";
-            var updatedTree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
-                activeDb,
-                baseCache,
-                onProgress: null,
-                ct: ct,
-                mruFolders: baseCache.MruFolders,
-                onMruBatchCompleted: (mruExps, mruProjs) =>
+            await Task.Delay(150, ct);
+            if (ct.IsCancellationRequested) return;
+
+            IncaComTarget.IncaDatabaseTreeInfo? updatedTree = null;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
                 {
-                    Dispatcher.BeginInvoke(() =>
-                    {
-                        if (ct.IsCancellationRequested) return;
-                        ApplyPartialMruUpdate(mruExps, mruProjs);
-                    });
-                },
-                lightweightStructureOnly: true));
+                    updatedTree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
+                        activeDb,
+                        baseCache,
+                        onProgress: null,
+                        ct: ct,
+                        mruFolders: baseCache.MruFolders,
+                        onMruBatchCompleted: (mruExps, mruProjs) =>
+                        {
+                            _ = Dispatcher.InvokeAsync(() =>
+                            {
+                                if (ct.IsCancellationRequested || !IsLoaded) return;
+                                ApplyPartialMruUpdate(mruExps, mruProjs);
+                            }, System.Windows.Threading.DispatcherPriority.Background);
+                        },
+                        lightweightStructureOnly: true));
+                    break;
+                }
+                catch (System.Runtime.InteropServices.COMException comEx) when ((uint)comEx.HResult == 0x80010001 && attempt == 0)
+                {
+                    LogAutoUpdateTrace("BackgroundDeltaSync_BusyRetry", $"0x{comEx.HResult:X8}: {comEx.Message}");
+                    await Task.Delay(500, ct);
+                }
+            }
 
             if (ct.IsCancellationRequested || updatedTree == null)
             {
@@ -618,17 +634,25 @@ public partial class IncaLauncherDialog : Window
                 });
             }
 
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested || !IsLoaded) return;
 
             if (updatedTree.DeltaUpdatedCount > 0)
             {
-                ApplyTreeInfoToUi(updatedTree, resetSelection: false);
-                StatusText.Text = $"已自動偵測並更新 INCA 資料庫變更（新增 {updatedTree.DeltaAddedCount} 項 / 移除 {updatedTree.DeltaRemovedCount} 項）。";
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || !IsLoaded) return;
+                    ApplyTreeInfoToUi(updatedTree, resetSelection: false);
+                    StatusText.Text = $"已自動偵測並更新 INCA 資料庫變更（新增 {updatedTree.DeltaAddedCount} 項 / 移除 {updatedTree.DeltaRemovedCount} 項）。";
+                }, System.Windows.Threading.DispatcherPriority.Background);
             }
             else
             {
-                _treeInfo = updatedTree;
-                StatusText.Text = $"⚡ 快取秒開：{updatedTree.Experiments.Count} 個 Experiment/Workspace、{updatedTree.Projects.Count} 個 Project（請於左側選擇項目）";
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || !IsLoaded) return;
+                    _treeInfo = updatedTree;
+                    StatusText.Text = $"⚡ 快取秒開：{updatedTree.Experiments.Count} 個 Experiment/Workspace、{updatedTree.Projects.Count} 個 Project（請於左側選擇項目）";
+                }, System.Windows.Threading.DispatcherPriority.Background);
             }
         }
         catch

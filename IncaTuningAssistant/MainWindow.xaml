@@ -63,7 +63,17 @@
                 <Button Content="💾 停錄存檔"
                         Command="{Binding StopAndSaveIncaRecordCommand}"
                         ToolTip="選擇存檔路徑後呼叫 StopRecording(file) 存檔，並維持 F11 量測狀態"
-                        Padding="8,4" Margin="0,0,8,0" Background="#DBEAFE" FontWeight="Bold"/>
+                        Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                <Button Content="📋 另存 Dataset"
+                        Command="{Binding SaveAsNewDatasetCommand}"
+                        IsEnabled="{Binding CanExecuteDatasetOp}"
+                        ToolTip="透過 INCA DataSet.Duplicate() 另存為新 Dataset"
+                        Padding="8,4" Margin="0,0,4,0" Background="#ECFDF5" FontWeight="Bold"/>
+                <Button Content="🔀 切換 Dataset"
+                        Command="{Binding SwitchActiveDatasetCommand}"
+                        IsEnabled="{Binding CanExecuteDatasetOp}"
+                        ToolTip="在不關閉 Experiment 的前提下切換開啟其他 Dataset (WP / RP)"
+                        Padding="8,4" Margin="0,0,8,0" Background="#F0F9FF" FontWeight="Bold"/>
                 <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="7,4" ToolTip="中斷與 INCA Experiment 的綁定"/>
             </WrapPanel>
         </Border>

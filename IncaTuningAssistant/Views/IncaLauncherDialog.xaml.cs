@@ -272,6 +272,9 @@ public partial class IncaLauncherDialog : Window
         var ct = _scanCts.Token;
         try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { }
 
+        string? resolvedActiveDb = null;
+        IncaComTarget.IncaDatabaseTreeInfo? resolvedExistingCache = null;
+        bool resolvedUsedFastCache = false;
         SetBusy(true, "正在取得 INCA Database 清單...");
         string finalStatus = string.Empty;
         try
@@ -321,19 +324,14 @@ public partial class IncaLauncherDialog : Window
 
             IncaComTarget.IncaDatabaseTreeInfo? tree = null;
             bool usedFastCache = false;
-            bool triggerBgDeltaAfterOpen = false;
 
             if (!forceRescan && cacheValidSchema)
             {
                 tree = existingCache;
                 usedFastCache = true;
-
-                string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb));
-                if (!string.IsNullOrWhiteSpace(currentFingerprint) &&
-                    !string.Equals(existingCache!.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal))
-                {
-                    triggerBgDeltaAfterOpen = true;
-                }
+                resolvedActiveDb = activeDb;
+                resolvedExistingCache = existingCache;
+                resolvedUsedFastCache = true;
             }
             else
             {
@@ -391,9 +389,7 @@ public partial class IncaLauncherDialog : Window
 
             if (usedFastCache)
             {
-                finalStatus = triggerBgDeltaAfterOpen
-                    ? "⚡ 快取秒開：偵測到資料庫異動，正在背景自動增量更新..."
-                    : $"⚡ 快取秒開：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
+                finalStatus = $"⚡ 快取秒開：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
             }
             else if (tree.IsIncrementalResult)
             {
@@ -402,11 +398,6 @@ public partial class IncaLauncherDialog : Window
             else
             {
                 finalStatus = $"✅ 掃描完成：{tree.Experiments.Count} 個 Experiment/Workspace、{tree.Projects.Count} 個 Project（請於左側選擇項目）";
-            }
-
-            if (usedFastCache && triggerBgDeltaAfterOpen)
-            {
-                _ = RunBackgroundDeltaSyncAsync(activeDb, existingCache!, cachePath, ct);
             }
         }
         catch (Exception ex)
@@ -418,11 +409,19 @@ public partial class IncaLauncherDialog : Window
         {
             SetBusy(false, string.IsNullOrEmpty(finalStatus) ? StatusText.Text : finalStatus);
         }
+
+        if (!ct.IsCancellationRequested && resolvedUsedFastCache && resolvedExistingCache != null && !string.IsNullOrWhiteSpace(resolvedActiveDb))
+        {
+            _ = CheckFingerprintAndDeltaSyncAsync(resolvedActiveDb, resolvedExistingCache, GetCatalogCachePath(resolvedActiveDb), ct);
+        }
     }
 
     private void ApplyTreeInfoToUi(IncaComTarget.IncaDatabaseTreeInfo tree, bool resetSelection)
     {
         var expanded = resetSelection ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : CollectExpandedFolders(_fullTreeRoots);
+        var prevSel = !resetSelection && CatalogTreeView.SelectedItem is CatalogTreeNode selNode
+            ? (FolderPath: selNode.FolderPath, Name: selNode.Name, Kind: selNode.NodeKind)
+            : default;
 
         _treeInfo = tree;
         _loadedProjectDatasets.Clear();
@@ -453,6 +452,60 @@ public partial class IncaLauncherDialog : Window
             ProjectCombo.ItemsSource = null;
             DatasetList.ItemsSource = null;
         }
+        else if (!string.IsNullOrEmpty(prevSel.Name))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                RestoreSelectedTreeNode(CatalogTreeView, prevSel.FolderPath, prevSel.Name, prevSel.Kind);
+            });
+        }
+    }
+
+    private static bool RestoreSelectedTreeNode(
+        ItemsControl container,
+        string folderPath,
+        string name,
+        string kind)
+    {
+        foreach (object item in container.Items)
+        {
+            if (item is not CatalogTreeNode node) continue;
+            if (container.ItemContainerGenerator.ContainerFromItem(item) is TreeViewItem tvi)
+            {
+                if (string.Equals(node.FolderPath, folderPath, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(node.NodeKind, kind, StringComparison.OrdinalIgnoreCase))
+                {
+                    tvi.IsSelected = true;
+                    return true;
+                }
+                if (tvi.Items.Count > 0 && RestoreSelectedTreeNode(tvi, folderPath, name, kind))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task CheckFingerprintAndDeltaSyncAsync(
+        string activeDb,
+        IncaComTarget.IncaDatabaseTreeInfo baseCache,
+        string cachePath,
+        CancellationToken ct)
+    {
+        try
+        {
+            string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb), ct);
+            if (ct.IsCancellationRequested ||
+                string.IsNullOrWhiteSpace(currentFingerprint) ||
+                string.Equals(baseCache.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            StatusText.Text = "⚡ 快取秒開：偵測到資料庫異動，正在背景自動增量更新...";
+            await RunBackgroundDeltaSyncAsync(activeDb, baseCache, cachePath, ct);
+        }
+        catch { }
     }
 
     private void ApplyPartialMruUpdate(
@@ -496,7 +549,8 @@ public partial class IncaLauncherDialog : Window
                         if (ct.IsCancellationRequested) return;
                         ApplyPartialMruUpdate(mruExps, mruProjs);
                     });
-                }));
+                },
+                lightweightStructureOnly: true));
 
             if (ct.IsCancellationRequested || updatedTree == null) return;
 
@@ -514,7 +568,7 @@ public partial class IncaLauncherDialog : Window
             if (updatedTree.DeltaUpdatedCount > 0)
             {
                 ApplyTreeInfoToUi(updatedTree, resetSelection: false);
-                StatusText.Text = $"已自動偵測並更新 {updatedTree.DeltaUpdatedCount} 個變更項目";
+                StatusText.Text = $"已自動偵測並更新 INCA 資料庫變更（新增 {updatedTree.DeltaAddedCount} 項 / 移除 {updatedTree.DeltaRemovedCount} 項）。";
             }
             else
             {

@@ -209,6 +209,10 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
         [System.Text.Json.Serialization.JsonIgnore]
         public int DeltaUpdatedCount { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int DeltaAddedCount { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int DeltaRemovedCount { get; set; }
     }
 
     private const string IncaOidAlphabet = "0123456789abcdefghijklmnopqrstuv";
@@ -230,9 +234,11 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             var di = new DirectoryInfo(dir);
             long maxTicks = di.LastWriteTimeUtc.Ticks;
             int validCount = 0;
+            long totalBytes = 0;
             ulong fnv = 14695981039346656037UL;
+            var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
 
-            foreach (var f in di.EnumerateFiles("*", SearchOption.AllDirectories))
+            foreach (var f in di.EnumerateFiles("*", enumOpts))
             {
                 string ext = f.Extension;
                 if (string.Equals(ext, ".lck", StringComparison.OrdinalIgnoreCase) ||
@@ -243,10 +249,19 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 }
 
                 validCount++;
-                long t = f.LastWriteTimeUtc.Ticks;
-                if (t > maxTicks) maxTicks = t;
+                long t = 0;
+                long len = 0;
+                try
+                {
+                    t = f.LastWriteTimeUtc.Ticks;
+                    len = f.Length;
+                }
+                catch { }
 
-                string token = $"{f.Name}|{t}|{f.Length}";
+                if (t > maxTicks) maxTicks = t;
+                totalBytes += len;
+
+                string token = $"{f.Name}|{t}|{len}";
                 foreach (char ch in token)
                 {
                     fnv ^= ch;
@@ -254,7 +269,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 }
             }
 
-            return $"v7|n={validCount}|t={maxTicks}|h={fnv:X16}";
+            return $"v8|n={validCount}|b={totalBytes}|t={maxTicks}|h={fnv:X16}";
         }
         catch
         {
@@ -788,11 +803,15 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 }
             }
 
+            int removedCount = 0;
             if (previousCache != null)
             {
                 int deletedProj = Math.Max(0, prevProjects.Count - seenPrevProjects.Count);
                 int deletedExp = Math.Max(0, prevExperiments.Count - seenPrevExperiments.Count);
-                deltaUpdated += deletedProj + deletedExp;
+                removedCount = deletedProj + deletedExp;
+                info.DeltaAddedCount = deltaUpdated;
+                info.DeltaRemovedCount = removedCount;
+                deltaUpdated += removedCount;
             }
 
             if (!string.IsNullOrWhiteSpace(activeProj))

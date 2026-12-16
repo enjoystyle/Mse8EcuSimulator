@@ -486,6 +486,18 @@ public partial class IncaLauncherDialog : Window
         return false;
     }
 
+    private static void LogAutoUpdateTrace(string stage, string detail)
+    {
+        try
+        {
+            string path = Path.Combine(Path.GetTempPath(), "inca_autoupdate_trace.log");
+            using var sw = new StreamWriter(path, append: true, Encoding.UTF8);
+            sw.WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {stage} | {detail}");
+            sw.Flush();
+        }
+        catch { }
+    }
+
     private async Task CheckFingerprintAndDeltaSyncAsync(
         string activeDb,
         IncaComTarget.IncaDatabaseTreeInfo baseCache,
@@ -494,18 +506,17 @@ public partial class IncaLauncherDialog : Window
     {
         try
         {
-            string currentFingerprint = await Task.Run(() => _incaTarget.ComputeDatabaseDirectoryFingerprint(activeDb), ct);
-            if (ct.IsCancellationRequested ||
-                string.IsNullOrWhiteSpace(currentFingerprint) ||
-                string.Equals(baseCache.DirectoryFingerprint, currentFingerprint, StringComparison.Ordinal))
-            {
+            if (ct.IsCancellationRequested)
                 return;
-            }
 
-            StatusText.Text = "⚡ 快取秒開：偵測到資料庫異動，正在背景自動增量更新...";
+            LogAutoUpdateTrace("TriggerUnconditionalBgDelta",
+                $"db={activeDb}; cachedExps={baseCache.Experiments.Count}; cachedProjs={baseCache.Projects.Count}");
             await RunBackgroundDeltaSyncAsync(activeDb, baseCache, cachePath, ct);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LogAutoUpdateTrace("CheckFingerprint_Error", ex.Message);
+        }
     }
 
     private void ApplyPartialMruUpdate(
@@ -520,12 +531,32 @@ public partial class IncaLauncherDialog : Window
                    .Concat(mruProjs.Select(p => (p.FolderPath ?? string.Empty).Trim().Trim('\\', '/'))),
             StringComparer.OrdinalIgnoreCase);
 
+        var oldExps = _treeInfo.Experiments
+            .Where(e => mruFoldersSet.Contains((e.FolderPath ?? string.Empty).Trim().Trim('\\', '/')))
+            .Select(e => $"{e.FolderPath}|{e.ItemKind}|{e.Name}")
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        var newExps = mruExps
+            .Select(e => $"{e.FolderPath}|{e.ItemKind}|{e.Name}")
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        var oldProjs = _treeInfo.Projects
+            .Where(p => mruFoldersSet.Contains((p.FolderPath ?? string.Empty).Trim().Trim('\\', '/')))
+            .Select(p => $"{p.FolderPath}|{p.Name}")
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+        var newProjs = mruProjs
+            .Select(p => $"{p.FolderPath}|{p.Name}")
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase);
+
+        if (oldExps.SequenceEqual(newExps, StringComparer.OrdinalIgnoreCase) &&
+            oldProjs.SequenceEqual(newProjs, StringComparer.OrdinalIgnoreCase))
+            return;
+
         _treeInfo.Experiments.RemoveAll(e => mruFoldersSet.Contains((e.FolderPath ?? string.Empty).Trim().Trim('\\', '/')));
         _treeInfo.Experiments.AddRange(mruExps);
         _treeInfo.Projects.RemoveAll(p => mruFoldersSet.Contains((p.FolderPath ?? string.Empty).Trim().Trim('\\', '/')));
         _treeInfo.Projects.AddRange(mruProjs);
 
         ApplyTreeInfoToUi(_treeInfo, resetSelection: false);
+        StatusText.Text = "⚡ 已優先偵測並更新最近使用資料夾變更，背景繼續比對其餘目錄...";
     }
 
     private async Task RunBackgroundDeltaSyncAsync(
@@ -536,6 +567,7 @@ public partial class IncaLauncherDialog : Window
     {
         try
         {
+            StatusText.Text = "⚡ 快取秒開：正在背景比對 INCA 資料庫變更...";
             var updatedTree = await _incaTarget.RunOnStaAsync(() => _incaTarget.ScanIncaDatabaseTree(
                 activeDb,
                 baseCache,
@@ -552,9 +584,16 @@ public partial class IncaLauncherDialog : Window
                 },
                 lightweightStructureOnly: true));
 
-            if (ct.IsCancellationRequested || updatedTree == null) return;
+            if (ct.IsCancellationRequested || updatedTree == null)
+            {
+                LogAutoUpdateTrace("BackgroundDeltaSync_CancelledOrNull", $"cancelled={ct.IsCancellationRequested}");
+                return;
+            }
 
-            if (updatedTree.Experiments.Count > 0 || updatedTree.Projects.Count > 0)
+            LogAutoUpdateTrace("BackgroundDeltaSync_Done",
+                $"added={updatedTree.DeltaAddedCount}; removed={updatedTree.DeltaRemovedCount}; totalDelta={updatedTree.DeltaUpdatedCount}; exps={updatedTree.Experiments.Count}; projs={updatedTree.Projects.Count}");
+
+            if (updatedTree.DeltaUpdatedCount > 0 && (updatedTree.Experiments.Count > 0 || updatedTree.Projects.Count > 0))
             {
                 await Task.Run(() =>
                 {
@@ -573,7 +612,7 @@ public partial class IncaLauncherDialog : Window
             else
             {
                 _treeInfo = updatedTree;
-                StatusText.Text = $"⚡ 快取已同步（{updatedTree.Experiments.Count} 個項目 / {updatedTree.Projects.Count} 個 Project）";
+                StatusText.Text = $"⚡ 快取秒開：{updatedTree.Experiments.Count} 個 Experiment/Workspace、{updatedTree.Projects.Count} 個 Project（請於左側選擇項目）";
             }
         }
         catch

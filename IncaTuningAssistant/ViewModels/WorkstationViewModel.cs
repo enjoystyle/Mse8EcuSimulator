@@ -97,29 +97,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         {
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
-                _incaPollTimer?.Stop();
-                IsIncaConnected = false;
-                IsConnectingInca = false;
-                _isEnumeratingInca = false;
-                ConnectProgressValue = 0;
-                ConnectProgressText = string.Empty;
-                IsIncaRecordingActive = false;
-                ActiveModeBadge = "INCA 工作站 (離線編輯)";
-                LoadedFileName = "離線模式 (請載入 DCM/A2L 或點擊「連線 INCA」)";
-                IncaMeasureStatusText = "INCA 量測狀態：未啟動";
-                ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
                 EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
-                StatusMessage = string.IsNullOrWhiteSpace(msg) ? "偵測到 INCA Experiment 已關閉，已自動斷線。" : $"⚠️ {msg}";
-                IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
-                IncaRunStateBg = "#FEE2E2";
-                IncaRunStateFg = "#991B1B";
-                IncaDatasetName = "--";
-                IncaWpName = string.Empty;
-                IncaRpName = string.Empty;
-                _incaRecordStartUtc = null;
-                IncaRecordElapsedText = string.Empty;
-                UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
-                ResetAllStatusLamps();
+                string status = string.IsNullOrWhiteSpace(msg)
+                    ? "⚠️ 偵測到 INCA Experiment 已關閉，已自動斷線。"
+                    : (msg.StartsWith("⚠️", StringComparison.Ordinal) ? msg : $"⚠️ {msg}");
+                ResetUiToOfflineState(status, showClosedBadge: true);
             });
         };
 
@@ -244,6 +226,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (IsConnectingInca) return;
 
+        _incaPollTimer.Stop();
         IsConnectingInca = true;
         _isEnumeratingInca = true;
         _incaTarget.IsMonitoring = false;
@@ -256,6 +239,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
             try
             {
+                await _incaTarget.RunOnStaAsync(() =>
+                {
+                    _incaTarget.ResetComReferences();
+                    return true;
+                });
                 bool hasOpened = await _incaTarget.RunOnStaAsync(() => _incaTarget.HasOpenedExperiment());
                 string connMsg;
                 string? launchedDb = null;
@@ -669,7 +657,6 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             RaiseChartCleared();
             DaqRecorder.Clear();
             AutoTune.Reset();
-            _incaPollTimer.Start();
 
             if (!string.IsNullOrEmpty(SelectedParameterName))
                 LoadSelectedParameterToEditor(SelectedParameterName);
@@ -678,16 +665,29 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
             var pageDetails = await _incaTarget.RunOnStaAsync(() =>
             {
+                _incaTarget.RefreshOpenedExperimentBinding();
                 _incaTarget.GetProjectAndPageDetails(out string proj, out string wpN, out string rpN, out bool wp);
                 return (proj, wpN, rpN, wp);
             });
+            IsIncaConnected = true;
+            _connectedAtUtc = DateTime.UtcNow;
+            _lastAliveCheckUtc = DateTime.UtcNow;
+            _incaPollTimer.Stop();
+            _incaPollTimer.Start();
             if (!string.IsNullOrWhiteSpace(pageDetails.proj))
             {
-                LoadedFileName = $"{pageDetails.proj} ({calParamsFinal.Count} 參數)";
+                LoadedFileName = string.IsNullOrWhiteSpace(pageDetails.wpN)
+                    ? $"{pageDetails.proj} ({calParamsFinal.Count} 參數)"
+                    : $"{pageDetails.proj} ({calParamsFinal.Count} 參數) | WP: {pageDetails.wpN}";
+            }
+            else if (LoadedFileName.StartsWith("離線模式", StringComparison.Ordinal))
+            {
+                LoadedFileName = $"INCA Live ({calParamsFinal.Count} 參數)";
             }
             IncaWpName = pageDetails.wpN;
             IncaRpName = pageDetails.rpN;
             IncaDatasetName = pageDetails.wp ? pageDetails.wpN : pageDetails.rpN;
+            ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
 
             ConnectProgressValue = 100;
             var liveStat = await _incaTarget.RunOnStaAsync(() => _incaTarget.GetIncaLiveStatus());
@@ -718,6 +718,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         _incaPollTimer.Stop();
         _incaTarget.Disconnect();
+        ResetUiToOfflineState("已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）", showClosedBadge: false);
+    }
+
+    private void ResetUiToOfflineState(string statusMessage, bool showClosedBadge)
+    {
+        _incaPollTimer.Stop();
+        _incaTarget.IsMonitoring = false;
         IsIncaConnected = false;
         IsConnectingInca = false;
         _isEnumeratingInca = false;
@@ -731,10 +738,21 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         IncaRpName = string.Empty;
         IncaMeasureStatusText = "INCA 量測狀態：未啟動";
         ActiveModeBadge = "INCA 工作站 (離線編輯)";
-        RefreshIncaHardwareAndRunState();
+        LoadedFileName = "離線模式（請載入 DCM/A2L 或點擊「💡 連線 INCA」）";
+        if (showClosedBadge)
+        {
+            IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
+            IncaRunStateBg = "#FEE2E2";
+            IncaRunStateFg = "#991B1B";
+        }
+        else
+        {
+            RefreshIncaHardwareAndRunState();
+        }
         UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
         ResetAllStatusLamps();
-        StatusMessage = "已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）";
+        ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
+        StatusMessage = statusMessage;
     }
 
     private void ResetAllStatusLamps()
@@ -1187,6 +1205,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     // =========================================================================
     // 高速非同步 STA COM 輪詢迴圈
     // =========================================================================
+    private DateTime _connectedAtUtc = DateTime.MinValue;
     private DateTime _lastAliveCheckUtc = DateTime.MinValue;
 
     private async void OnIncaPollTick(object? sender, EventArgs e)
@@ -1209,7 +1228,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var sw = Stopwatch.StartNew();
             shouldMonitor = _incaTarget.IsMonitoring;
             bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 0.6;
-            bool needAliveCheck = (DateTime.UtcNow - _lastAliveCheckUtc).TotalSeconds >= 1.5;
+            bool inGracePeriod = _connectedAtUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds < 3.0;
+            bool needAliveCheck = !inGracePeriod && (DateTime.UtcNow - _lastAliveCheckUtc).TotalSeconds >= 1.5;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldMonitor)
@@ -1317,29 +1337,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 _incaPollTimer.Stop();
                 _incaTarget.IsMonitoring = false;
                 await _incaTarget.DisconnectAsync();
-                IsIncaConnected = false;
-                IsConnectingInca = false;
-                _isEnumeratingInca = false;
-                ConnectProgressValue = 0;
-                ConnectProgressText = string.Empty;
-                IsIncaRecordingActive = false;
-                _incaRecordStartUtc = null;
-                IncaRecordElapsedText = string.Empty;
-                IncaDatasetName = "--";
-                IncaWpName = string.Empty;
-                IncaRpName = string.Empty;
-                IncaMeasureStatusText = "INCA 量測狀態：未啟動";
-                ActiveModeBadge = "INCA 工作站 (離線編輯)";
-                LoadedFileName = "離線模式 (請載入 DCM/A2L 或點擊「連線 INCA」)";
-                IncaRunStateBadge = "INCA: Experiment 已關閉/變更 (請重新連線)";
-                IncaRunStateBg = "#FEE2E2";
-                IncaRunStateFg = "#991B1B";
-                UpdateMemoryPageBadge(connected: false, isWorkingPage: true);
-                ResetAllStatusLamps();
-                ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
-                StatusMessage = string.IsNullOrWhiteSpace(bg.AliveReason)
-                    ? "偵測到 INCA Experiment 已關閉，已自動斷線。"
-                    : bg.AliveReason;
+                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+                ResetUiToOfflineState("⚠️ 偵測到 INCA Experiment 已關閉，已自動斷線。", showClosedBadge: true);
                 return;
             }
             comSw.Stop();

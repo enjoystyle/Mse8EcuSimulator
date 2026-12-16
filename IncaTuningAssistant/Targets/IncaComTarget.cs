@@ -56,6 +56,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     private dynamic? _expEnvironment;
     private string _boundExperimentName = string.Empty;
     private int _consecutiveValidateFails;
+    private int _consecutiveAliveFails;
+    private DateTime _connectedUtc = DateTime.MinValue;
 
     public event Action<string>? ExperimentDetached;
 
@@ -111,17 +113,18 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     "已連接 INCA，但目前未開啟任何 Experiment。\n請先在 INCA 開啟實車實驗環境 (Experiment) 後再重新連線。");
             }
 
+            string realExpName = TryReadComObjectName((object)_experiment);
+            if (string.IsNullOrWhiteSpace(realExpName))
+            {
+                realExpName = TryReadActiveExperimentNameFromDb(_inca);
+            }
+            ExperimentName = !string.IsNullOrWhiteSpace(realExpName) ? realExpName : "Opened Experiment";
+            _boundExperimentName = realExpName;
             try
             {
                 _expEnvironment = _inca.GetOpenedExperimentEnvironment();
-                ExperimentName = Convert.ToString(_experiment.GetName()) ?? "Unknown Experiment";
-                _boundExperimentName = ExperimentName;
             }
-            catch
-            {
-                ExperimentName = "Opened Experiment";
-                try { _boundExperimentName = Convert.ToString(_experiment.GetName()) ?? string.Empty; } catch { _boundExperimentName = string.Empty; }
-            }
+            catch { }
 
             try
             {
@@ -154,6 +157,9 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             }
 
             IsConnected = true;
+            _connectedUtc = DateTime.UtcNow;
+            _consecutiveValidateFails = 0;
+            _consecutiveAliveFails = 0;
             IsMeasuring = IsMeasurementRunning();
             _missingElements.Clear();
             RefreshActiveMeasureLabels();
@@ -2826,6 +2832,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         _inca = null;
         _boundExperimentName = string.Empty;
         _consecutiveValidateFails = 0;
+        _consecutiveAliveFails = 0;
+        _connectedUtc = DateTime.MinValue;
     }
 
     public void Disconnect()
@@ -2848,104 +2856,265 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         ResetComReferences();
     }
 
-    /// <summary>輕量心跳檢查：驗證 INCA 目前開啟的 Experiment 是否仍存活且名稱與已連線目標一致。</summary>
+    private static bool IsComDisconnectException(Exception ex)
+    {
+        for (Exception? cur = ex; cur != null; cur = cur.InnerException)
+        {
+            int hr = cur.HResult;
+            if (hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A))
+                return false; // 暫時性 COM 忙碌 (RPC_E_CALL_REJECTED / RETRYLATER)
+
+            if (cur is COMException ||
+                hr == unchecked((int)0x800706BA) || // RPC_S_SERVER_UNAVAILABLE
+                hr == unchecked((int)0x80010108) || // RPC_E_DISCONNECTED
+                hr == unchecked((int)0x800401FD) || // CO_E_OBJNOTCONNECTED
+                hr == 4501)
+                return true;
+        }
+        return false;
+    }
+
+    private static string TryReadActiveExperimentNameFromDb(dynamic? incaApp)
+    {
+        if (incaApp == null) return string.Empty;
+        object? dbObj = null;
+        object? activeHw = null;
+        object? assignedExp = null;
+        try
+        {
+            dbObj = incaApp.GetCurrentDataBase();
+            if (dbObj == null) return string.Empty;
+            activeHw = ((dynamic)dbObj).GetActiveHardwareConfiguration();
+            if (activeHw == null) return string.Empty;
+            assignedExp = ((dynamic)activeHw).GetAssignedExperimentEnvironment();
+            return TryReadComObjectName(assignedExp);
+        }
+        catch { return string.Empty; }
+        finally
+        {
+            SafeReleaseCom(assignedExp);
+            SafeReleaseCom(activeHw);
+            SafeReleaseCom(dbObj);
+        }
+    }
+
+    /// <summary>確保快取秒連完成後，同步取得並保存目前 INCA 的 GetOpenedExperiment() 參考與真實 Experiment 名稱。</summary>
+    public void RefreshOpenedExperimentBinding()
+    {
+        if (!_sta.IsOnStaThread)
+        {
+            _sta.Invoke(RefreshOpenedExperimentBinding);
+            return;
+        }
+
+        object? opened = null;
+        bool transferredToField = false;
+        try
+        {
+            dynamic incaApp = _inca ?? EnsureIncaAppOnSta();
+            opened = incaApp.GetOpenedExperiment();
+            if (opened == null) return;
+
+            string realName = TryReadComObjectName(opened);
+            if (string.IsNullOrWhiteSpace(realName))
+                realName = TryReadActiveExperimentNameFromDb(incaApp);
+            if (!string.IsNullOrWhiteSpace(realName))
+            {
+                ExperimentName = realName;
+                _boundExperimentName = realName;
+            }
+
+            if (_experiment == null)
+            {
+                _experiment = opened;
+                transferredToField = true;
+            }
+            _consecutiveAliveFails = 0;
+            _consecutiveValidateFails = 0;
+        }
+        catch { }
+        finally
+        {
+            if (!transferredToField)
+                SafeReleaseCom(opened);
+        }
+    }
+
+    private static void LogHeartbeatTrace(string funcName, string condition, string detail, Exception? ex = null)
+    {
+        try
+        {
+            string logPath = Path.Combine(Path.GetTempPath(), "inca_heartbeat_trace.log");
+            int tid = Environment.CurrentManagedThreadId;
+            var apt = Thread.CurrentThread.GetApartmentState();
+            string exInfo = ex == null
+                ? "None"
+                : $"{ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message.Replace('\r', ' ').Replace('\n', ' ')}";
+            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Thread={tid} ({apt}) | Func={funcName} | Cond={condition} | {detail} | Ex={exInfo}";
+
+            var lines = new List<string>();
+            if (File.Exists(logPath))
+            {
+                lines.AddRange(File.ReadAllLines(logPath, Encoding.UTF8));
+            }
+            lines.Add(entry);
+            if (lines.Count > 100)
+                lines = lines.Skip(lines.Count - 100).ToList();
+
+            using var sw = new StreamWriter(logPath, append: false, Encoding.UTF8);
+            foreach (string line in lines)
+                sw.WriteLine(line);
+            sw.Flush();
+        }
+        catch { }
+    }
+
+    /// <summary>依官方 CHM 規範於 STA 執行緒檢查目前開啟中的 Experiment 是否仍存活（含 3 秒寬限期與連續 2 次確認）。</summary>
     public bool IsExperimentStillAlive(out string reason)
     {
-        reason = string.Empty;
-        if (!IsConnected || _inca == null || _experiment == null)
+        if (!_sta.IsOnStaThread)
         {
+            string r = string.Empty;
+            bool ok = _sta.Invoke(() => IsExperimentStillAlive(out r));
+            reason = r;
+            return ok;
+        }
+
+        reason = string.Empty;
+        if (!IsConnected)
+        {
+            LogHeartbeatTrace(nameof(IsExperimentStillAlive), "IsConnected==false", $"_incaNull={_inca == null}");
             reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
             return false;
         }
 
+        if (_connectedUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedUtc).TotalSeconds < 3.0)
+            return true;
+
         object? activeExpObj = null;
+        bool transferredToField = false;
         try
         {
-            dynamic incaApp = _inca!;
+            dynamic incaApp = _inca ?? EnsureIncaAppOnSta();
             activeExpObj = incaApp.GetOpenedExperiment();
             if (activeExpObj == null)
             {
+                int fails = ++_consecutiveAliveFails;
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "GetOpenedExperiment()==null", $"fails={fails}");
+                if (fails < 2)
+                    return true;
                 reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
                 return false;
             }
 
-            string? currentName = Convert.ToString(((dynamic)activeExpObj).GetName());
-            if (string.IsNullOrWhiteSpace(currentName))
+            // 官方 CHM: GetOpenedExperimentView() 在 Experiment 視窗關閉時回傳 null
+            bool viewClosed = false;
+            try
             {
+                object? viewObj = incaApp.GetOpenedExperimentView();
+                if (viewObj == null)
+                    viewClosed = true;
+                else
+                    SafeReleaseCom(viewObj);
+            }
+            catch { }
+            if (viewClosed)
+            {
+                int fails = ++_consecutiveAliveFails;
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "GetOpenedExperimentView()==null", $"fails={fails}");
+                if (fails < 2)
+                    return true;
                 reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
                 return false;
             }
 
-            if (!string.IsNullOrWhiteSpace(_boundExperimentName) &&
-                !string.Equals(currentName.Trim(), _boundExperimentName.Trim(), StringComparison.OrdinalIgnoreCase))
+            // 官方 CHM: Experiment.IsExperiment() / IsMeasurementRunning() 驗證有效且未銷毀
+            bool isExp = Convert.ToBoolean(((dynamic)activeExpObj).IsExperiment());
+            bool isMeas = Convert.ToBoolean(((dynamic)activeExpObj).IsMeasurementRunning());
+            if (!isExp)
             {
-                reason = $"偵測到 INCA Experiment 已切換為「{currentName}」，已自動斷線。";
+                int fails = ++_consecutiveAliveFails;
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "IsExperiment()==false", $"fails={fails}");
+                if (fails < 2)
+                    return true;
+                reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
                 return false;
             }
 
-            _consecutiveValidateFails = 0;
+            if (_experiment == null)
+            {
+                _experiment = activeExpObj;
+                transferredToField = true;
+            }
+
+            _consecutiveAliveFails = 0;
+            LogHeartbeatTrace(nameof(IsExperimentStillAlive), "Alive", $"name={ExperimentName}; isMeas={isMeas}");
             return true;
         }
         catch (Exception ex)
         {
-            int hr = ex.HResult;
-            bool isBusyRetry = hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A);
-            if (isBusyRetry && _consecutiveValidateFails < 2)
+            if (IsComDisconnectException(ex))
             {
-                _consecutiveValidateFails++;
-                return true;
+                int fails = ++_consecutiveAliveFails;
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "ComDisconnectException", $"fails={fails}", ex);
+                if (fails >= 2)
+                {
+                    reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
+                    return false;
+                }
+            }
+            else
+            {
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "TransientOrNonComException", $"fails={_consecutiveAliveFails}", ex);
             }
 
-            reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
-            return false;
+            return true;
         }
         finally
         {
-            SafeReleaseCom(activeExpObj);
+            if (!transferredToField)
+                SafeReleaseCom(activeExpObj);
         }
     }
 
     private int _validateTickCounter;
 
-    /// <summary>檢查原本綁定的 Experiment 是否仍開啟且有效；若使用者在 INCA 切換了其他 Experiment 或關閉，立即安全釋放。</summary>
+    /// <summary>檢查原本綁定的 Experiment 是否仍開啟且有效；若使用者在 INCA 關閉 Experiment，連續 3 次確認後安全釋放。</summary>
     public bool ValidateBoundExperiment(out string reason)
     {
+        if (!_sta.IsOnStaThread)
+        {
+            string r = string.Empty;
+            bool ok = _sta.Invoke(() => ValidateBoundExperiment(out r));
+            reason = r;
+            return ok;
+        }
+
         reason = string.Empty;
         if (!IsConnected || _experiment is null)
             return false;
 
+        bool inGracePeriod = _connectedUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedUtc).TotalSeconds < 3.0;
         object? activeExpObj = null;
         try
         {
-            // 1. 每輪先透過 Application.GetOpenedExperiment() 確認前景 Experiment 未關閉也未切換，避免後續誤觸已失效的 _experiment 造成卡死
+            // 1. 每輪先透過 Application.GetOpenedExperiment() 確認前景 Experiment 未關閉，避免後續誤觸已失效的 _experiment 造成卡死
             if (_inca is not null)
             {
                 dynamic incaApp = _inca;
                 activeExpObj = incaApp.GetOpenedExperiment();
                 if (activeExpObj == null)
                 {
-                    reason = "INCA 端已關閉 Experiment，已自動安全斷開連線。";
+                    if (inGracePeriod || ++_consecutiveValidateFails < 2)
+                        return true;
+                    LogHeartbeatTrace(nameof(ValidateBoundExperiment), "exp==null (2x)", $"fails={_consecutiveValidateFails}; bound={_boundExperimentName}");
+                    reason = "INCA Experiment 已關閉，已自動斷線。";
                     ForceDisconnectSilently();
                     ExperimentDetached?.Invoke(reason);
                     return false;
                 }
 
-                string? currentName = Convert.ToString(((dynamic)activeExpObj).GetName());
-                if (string.IsNullOrWhiteSpace(currentName))
-                {
-                    reason = "偵測到 INCA Experiment 已關閉，已自動斷線。";
-                    ForceDisconnectSilently();
-                    ExperimentDetached?.Invoke(reason);
-                    return false;
-                }
-                if (!string.IsNullOrWhiteSpace(_boundExperimentName) &&
-                    !string.Equals(currentName.Trim(), _boundExperimentName.Trim(), StringComparison.OrdinalIgnoreCase))
-                {
-                    reason = $"偵測到 INCA 切換為「{currentName}」，原綁定（{_boundExperimentName}）已自動安全斷開，請重新按「🔌 連線 INCA」。";
-                    ForceDisconnectSilently();
-                    ExperimentDetached?.Invoke(reason);
-                    return false;
-                }
+                // IncaOnlineExperiment_Dispatch 無 GetName() 方法，僅確認物件非 null 且可正常呼叫
             }
 
             // 2. 高速監控期間每 5 輪 (~0.5 秒) 探測一次 IsMeasurementRunning()，省下 80% 輪詢的額外跨行程 COM 往返
@@ -2960,17 +3129,20 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
         catch (Exception ex)
         {
-            // 若 INCA 正在切換 Experiment 或顯示模態對話框 (RPC_E_CALL_REJECTED / RETRYLATER)，連續 2 次即安全斷開避免卡死
-            int hr = ex.HResult;
-            bool isBusyRetry = hr == unchecked((int)0x80010001) || hr == unchecked((int)0x8001010A);
-            _consecutiveValidateFails++;
-            if (!isBusyRetry || _consecutiveValidateFails >= 2)
+            if (IsComDisconnectException(ex))
             {
-                reason = $"INCA 端 Experiment 狀態變更或忙碌中（0x{ex.HResult:X8}），已自動安全斷開避免卡死。";
-                ForceDisconnectSilently();
-                ExperimentDetached?.Invoke(reason);
+                if (!inGracePeriod && ++_consecutiveValidateFails >= 2)
+                {
+                    LogHeartbeatTrace(nameof(ValidateBoundExperiment), "ComDisconnectException (2x)", $"fails={_consecutiveValidateFails}", ex);
+                    reason = "INCA Experiment 已關閉，已自動斷線。";
+                    ForceDisconnectSilently();
+                    ExperimentDetached?.Invoke(reason);
+                    return false;
+                }
             }
-            return false;
+
+            // 一般 C# 例外 (如 0x80131500) 或暫時性 COM 忙碌 (0x80010001 / 0x8001010A) 不切斷連線
+            return true;
         }
         finally
         {

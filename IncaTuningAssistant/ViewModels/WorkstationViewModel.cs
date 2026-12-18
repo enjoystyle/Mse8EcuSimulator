@@ -82,8 +82,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     public bool IsIncaOnlineMode => true;
 
-    private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description);
-    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "", string FullIncaName = "");
+    private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description, string OriginalDescription = "");
+    private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "", string FullIncaName = "", string OriginalDescription = "");
+    private readonly List<(string Kind, string Name, string DeviceName, string OriginalDescription, string TranslatedDescription)> _exportDictSnapshot = new();
+    private string _exportProjectName = string.Empty;
     private sealed class IncaMetadataCacheDto
     {
         public string ProjectName { get; set; } = string.Empty;
@@ -239,6 +241,84 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             : $"DictCache_{safeProj}_{safeDevSig}.json";
         string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
         return Path.Combine(dir, fileName);
+    }
+
+    [RelayCommand]
+    private void ExportParameterDictionaryCsv()
+    {
+        var rows = new List<(string Kind, string Name, string Device, string Original, string Translated)>();
+        if (_exportDictSnapshot.Count > 0)
+        {
+            foreach (var r in _exportDictSnapshot)
+            {
+                string orig = ResolveOriginalDescription(r.OriginalDescription, r.TranslatedDescription);
+                rows.Add((r.Kind, r.Name, r.DeviceName, orig, r.TranslatedDescription));
+            }
+        }
+        else
+        {
+            foreach (var p in _calibration.Document.Parameters.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                string orig = ResolveOriginalDescription(string.Empty, p.LongName);
+                rows.Add(("標定 (Calibration)", p.Name, "ECU", orig, p.LongName));
+            }
+            foreach (var m in _allA2lMeasurements)
+            {
+                string orig = ResolveOriginalDescription(string.Empty, m.Description);
+                rows.Add(("量測 (Measurement)", m.Name, "INCA", orig, m.Description));
+            }
+        }
+
+        if (rows.Count == 0)
+        {
+            StatusMessage = "目前尚未載入標定參數或量測訊號清單，無法匯出。";
+            return;
+        }
+
+        string safeProj = string.IsNullOrWhiteSpace(_exportProjectName) ? "INCA_Project" : _exportProjectName;
+        foreach (char c in Path.GetInvalidFileNameChars())
+            safeProj = safeProj.Replace(c, '_');
+
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "匯出標定參數與量測訊號說明清單 (CSV)",
+            Filter = "CSV 檔案 (*.csv)|*.csv",
+            FileName = $"{safeProj}_ParamsDict_{DateTime.Now:yyyyMMdd_HHmm}.csv"
+        };
+        if (dlg.ShowDialog() != true)
+            return;
+
+        static string CsvEscape(string? val)
+        {
+            string s = val ?? string.Empty;
+            if (s.Contains('"') || s.Contains(',') || s.Contains('\r') || s.Contains('\n'))
+                return $"\"{s.Replace("\"", "\"\"")}\"";
+            return s;
+        }
+
+        var sb = new System.Text.StringBuilder(rows.Count * 64);
+        sb.AppendLine("類型,名稱,裝置,原始說明,翻譯後說明");
+        foreach (var r in rows)
+            sb.AppendLine($"{CsvEscape(r.Kind)},{CsvEscape(r.Name)},{CsvEscape(r.Device)},{CsvEscape(r.Original)},{CsvEscape(r.Translated)}");
+
+        File.WriteAllText(dlg.FileName, sb.ToString(), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        StatusMessage = $"✅ 已匯出 {rows.Count:N0} 筆參數與訊號說明至：{Path.GetFileName(dlg.FileName)}";
+    }
+
+    private static string ResolveOriginalDescription(string original, string translated)
+    {
+        if (!string.IsNullOrWhiteSpace(original))
+            return original.Trim();
+        if (string.IsNullOrWhiteSpace(translated))
+            return string.Empty;
+        string t = translated.Trim();
+        if (t.EndsWith(')'))
+        {
+            int openIdx = t.LastIndexOf('(');
+            if (openIdx > 0 && openIdx < t.Length - 2)
+                return t[(openIdx + 1)..^1].Trim();
+        }
+        return string.Empty;
     }
 
     [RelayCommand]
@@ -597,7 +677,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     param.LongName = EcuVariableChineseDictionary.ResolveChineseDescription(param.Name, resolved);
                     calParamsLive.Add(param);
                     string calFullName = _incaTarget.GetCalibrationFullIncaName(param.Name);
-                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved, calFullName));
+                    cacheCalList.Add(new IncaCalCacheItem(param.Name, param.Kind, resolved, calFullName, comment ?? string.Empty));
                 }
 
                 var calNameSet = new HashSet<string>(
@@ -631,7 +711,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     {
                         DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
                     });
-                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved));
+                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved, m.Comment ?? string.Empty));
                 }
 
                 try
@@ -652,6 +732,47 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
                 return (finalMeas: finalMeasLive, kpiList: kpiListLive, calParams: calParamsLive, dsInfo, usedCache: false);
             });
+
+            _exportDictSnapshot.Clear();
+            _exportProjectName = cacheProjKey;
+            if (usedCache && cachedDto != null)
+            {
+                foreach (var c in cachedDto.Calibrations)
+                {
+                    string dev = c.FullIncaName.Contains('\\') ? c.FullIncaName[(c.FullIncaName.IndexOf('\\') + 1)..] : "ECU";
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(c.Name, c.Description);
+                    _exportDictSnapshot.Add(("標定 (Calibration)", c.Name, dev, c.OriginalDescription, zh));
+                }
+                foreach (var m in cachedDto.Measures)
+                {
+                    string dev = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName;
+                    string zh = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description);
+                    _exportDictSnapshot.Add(("量測 (Measurement)", m.Name, dev, m.OriginalDescription, zh));
+                }
+            }
+            else if (rawCal != null || rawMeas != null)
+            {
+                foreach (var p in bgLoad.calParams)
+                {
+                    string full = _incaTarget.GetCalibrationFullIncaName(p.Name);
+                    string dev = full.Contains('\\') ? full[(full.IndexOf('\\') + 1)..] : "ECU";
+                    string orig = rawCal?.FirstOrDefault(x => string.Equals(x.Param.Name, p.Name, StringComparison.OrdinalIgnoreCase)).Comment ?? string.Empty;
+                    _exportDictSnapshot.Add(("標定 (Calibration)", p.Name, dev, orig, p.LongName));
+                }
+                var measLookup = rawMeas?.GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+                foreach (var m in bgLoad.finalMeas)
+                {
+                    string dev = "INCA";
+                    string orig = string.Empty;
+                    if (measLookup != null && measLookup.TryGetValue(m.Name, out var rm))
+                    {
+                        if (!string.IsNullOrWhiteSpace(rm.DeviceName)) dev = rm.DeviceName;
+                        orig = rm.Comment ?? string.Empty;
+                    }
+                    _exportDictSnapshot.Add(("量測 (Measurement)", m.Name, dev, orig, m.Description));
+                }
+            }
 
             ConnectProgressValue = 90;
             ConnectProgressText = "正在綁定畫面配置與下拉選單...";

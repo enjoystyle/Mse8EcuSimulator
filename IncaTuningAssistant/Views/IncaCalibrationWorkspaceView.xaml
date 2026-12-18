@@ -175,6 +175,7 @@
                         </Grid.RowDefinitions>
 
                         <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                            <Button DockPanel.Dock="Right" Content="📤 匯出說明" Command="{Binding ExportParameterDictionaryCsvCommand}" ToolTip="匯出目前標定參數與量測訊號的中英文說明清單 (CSV)" Padding="6,2" Margin="4,0,0,0" Background="#DCFCE7" FontSize="11"/>
                             <Button DockPanel.Dock="Right" Content="📖 匯入中文字典" Command="{Binding ImportChineseDictionaryCommand}" ToolTip="匯入 JSON 格式 {&quot;變數名&quot;:&quot;中文說明&quot;} 字典" Padding="6,2" Margin="6,0,0,0" Background="#FEF3C7" FontSize="11"/>
                             <TextBlock Text="搜尋參數：" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBox Text="{Binding ParameterSearchText, UpdateSourceTrigger=PropertyChanged}" Padding="4,2"/>

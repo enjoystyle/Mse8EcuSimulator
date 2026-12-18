@@ -86,6 +86,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "", string FullIncaName = "");
     private sealed class IncaMetadataCacheDto
     {
+        public string ProjectName { get; set; } = string.Empty;
+        public string DeviceSignature { get; set; } = string.Empty;
         public string ExperimentName { get; set; } = string.Empty;
         public string DatasetInfo { get; set; } = string.Empty;
         public List<IncaMeasureCacheItem> Measures { get; set; } = new();
@@ -218,16 +220,25 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     // =========================================================================
     // INCA 連線、版本隔離字典快取與自動英翻中
     // =========================================================================
-    private static string GetIncaCacheFilePath(string expName, string dsInfo)
+    private static string GetIncaCacheFilePath(string projectName, string deviceSignature)
     {
-        string raw = $"{expName}_{dsInfo}";
-        foreach (char c in Path.GetInvalidFileNameChars())
-            raw = raw.Replace(c, '_');
-        raw = raw.Replace(' ', '_').Replace('/', '_').Replace('\\', '_').Replace('|', '_');
-        raw = System.Text.RegularExpressions.Regex.Replace(raw, "_+", "_").Trim('_');
-        if (string.IsNullOrWhiteSpace(raw)) raw = "DefaultExperiment";
+        static string CleanSegment(string? input)
+        {
+            string s = (input ?? string.Empty).Trim();
+            foreach (char c in Path.GetInvalidFileNameChars())
+                s = s.Replace(c, '_');
+            s = s.Replace(' ', '_').Replace('/', '_').Replace('\\', '_').Replace('|', '_').Replace(':', '_');
+            return System.Text.RegularExpressions.Regex.Replace(s, "_+", "_").Trim('_');
+        }
+
+        string safeProj = CleanSegment(projectName);
+        if (string.IsNullOrWhiteSpace(safeProj)) safeProj = "DefaultProject";
+        string safeDevSig = CleanSegment(deviceSignature);
+        string fileName = string.IsNullOrWhiteSpace(safeDevSig)
+            ? $"DictCache_{safeProj}.json"
+            : $"DictCache_{safeProj}_{safeDevSig}.json";
         string dir = Path.Combine(AppContext.BaseDirectory, "IncaMetadataCache");
-        return Path.Combine(dir, $"DictCache_{raw}.json");
+        return Path.Combine(dir, fileName);
     }
 
     [RelayCommand]
@@ -254,19 +265,80 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
             try
             {
-                await _incaTarget.RunOnStaAsync(() =>
+                Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                    nameof(ConnectIncaExperimentInternalAsync),
+                    "EnterResetCom",
+                    $"staTid={_incaTarget.CurrentStaThreadId}");
+                var resetTask = _incaTarget.RunOnStaAsync(() =>
                 {
                     _incaTarget.ResetComReferences();
                     return true;
                 });
-                bool hasOpened = await _incaTarget.RunOnStaAsync(() => _incaTarget.HasOpenedExperiment());
+                if (await Task.WhenAny(resetTask, Task.Delay(5000)) != resetTask)
+                {
+                    Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                        nameof(ConnectIncaExperimentInternalAsync),
+                        "Timeout5s_ResetComReferences",
+                        $"staTid={_incaTarget.CurrentStaThreadId}");
+                    _incaTarget.ForceDetachAndRotateSta();
+                    IsIncaConnected = false;
+                    StatusMessage = "⚠️ 檢查 INCA 狀態逾時（ResetComReferences 超過 5 秒未回應），請確認 INCA 視窗後再重試";
+                    return;
+                }
+                Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                    nameof(ConnectIncaExperimentInternalAsync),
+                    "AfterResetCom",
+                    $"staTid={_incaTarget.CurrentStaThreadId}");
+
+                Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                    nameof(ConnectIncaExperimentInternalAsync),
+                    "EnterHasOpened",
+                    $"staTid={_incaTarget.CurrentStaThreadId}");
+                var hasOpenedTask = _incaTarget.RunOnStaAsync(() => _incaTarget.HasOpenedExperiment());
+                if (await Task.WhenAny(hasOpenedTask, Task.Delay(5000)) != hasOpenedTask)
+                {
+                    Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                        nameof(ConnectIncaExperimentInternalAsync),
+                        "Timeout5s_HasOpenedExperiment",
+                        $"staTid={_incaTarget.CurrentStaThreadId}");
+                    _incaTarget.ForceDetachAndRotateSta();
+                    IsIncaConnected = false;
+                    StatusMessage = "⚠️ 檢查 INCA 狀態逾時（HasOpenedExperiment 超過 5 秒未回應），請確認 INCA 視窗後再重試";
+                    return;
+                }
+                bool hasOpened = await hasOpenedTask;
+                Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                    nameof(ConnectIncaExperimentInternalAsync),
+                    "AfterHasOpened",
+                    $"hasOpened={hasOpened}; staTid={_incaTarget.CurrentStaThreadId}");
+
                 string connMsg;
                 string? launchedDb = null;
                 string? launchedFolder = null;
                 string? launchedItemName = null;
                 if (hasOpened || App.AutoDiagSeconds > 0 || !string.IsNullOrWhiteSpace(App.VerifyMapQuery))
                 {
-                    connMsg = await _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                    Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                        nameof(ConnectIncaExperimentInternalAsync),
+                        "EnterConnect",
+                        $"staTid={_incaTarget.CurrentStaThreadId}");
+                    var connTask = _incaTarget.RunOnStaAsync(() => _incaTarget.Connect());
+                    if (await Task.WhenAny(connTask, Task.Delay(5000)) != connTask)
+                    {
+                        Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                            nameof(ConnectIncaExperimentInternalAsync),
+                            "Timeout5s_Connect",
+                            $"staTid={_incaTarget.CurrentStaThreadId}");
+                        _incaTarget.ForceDetachAndRotateSta();
+                        IsIncaConnected = false;
+                        StatusMessage = "⚠️ 檢查 INCA 狀態逾時（Connect 超過 5 秒未回應），請確認 INCA 視窗後再重試";
+                        return;
+                    }
+                    connMsg = await connTask;
+                    Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                        nameof(ConnectIncaExperimentInternalAsync),
+                        "AfterConnect",
+                        $"staTid={_incaTarget.CurrentStaThreadId}");
                 }
                 else
                 {
@@ -378,8 +450,20 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             // 切換/連線新 Experiment 時先清空前專案動態字典（僅保留 a2l_zh_dict.json 手動覆寫）
             EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
 
-            var (expName, dsInfo) = _incaTarget.GetCurrentDatasetInfo();
-            string cachePath = GetIncaCacheFilePath(expName, dsInfo);
+            var (projName, wpName) = await _incaTarget.RunOnStaAsync(() =>
+            {
+                _incaTarget.GetProjectAndPageDetails(out string p, out string wp, out _, out _);
+                return (p, wp);
+            });
+            string expName = _incaTarget.ExperimentName;
+            string cacheProjKey = !string.IsNullOrWhiteSpace(projName) ? projName : expName;
+            string deviceSig = string.Join("+", _incaTarget.DeviceNames
+                .Where(d => !string.IsNullOrWhiteSpace(d))
+                .Select(d => d.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase));
+            string dsInfo = $"{projName} / {wpName}".Trim(' ', '/');
+            string cachePath = GetIncaCacheFilePath(cacheProjKey, deviceSig);
 
             IncaMetadataCacheDto? cachedDto = null;
             if (!forceRefresh && File.Exists(cachePath))
@@ -395,13 +479,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             List<(CalibrationParameter Param, string Comment)>? rawCal = null;
             bool usedCache = cachedDto != null &&
                              cachedDto.Measures.Count > 0 &&
-                             (string.IsNullOrWhiteSpace(dsInfo) ||
-                              string.Equals(cachedDto.DatasetInfo, dsInfo, StringComparison.OrdinalIgnoreCase));
+                             string.Equals(cachedDto.ProjectName, cacheProjKey, StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(cachedDto.DeviceSignature, deviceSig, StringComparison.OrdinalIgnoreCase);
 
             if (usedCache && cachedDto != null)
             {
-                if (!string.IsNullOrWhiteSpace(cachedDto.DatasetInfo))
-                    dsInfo = cachedDto.DatasetInfo;
                 var mappings = cachedDto.Measures.Select(m => (m.Name, m.FullIncaName)).ToList();
                 var calMappings = cachedDto.Calibrations
                     .Select(c => (c.Name, string.IsNullOrWhiteSpace(c.FullIncaName) ? c.Name : c.FullIncaName))
@@ -449,9 +531,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
                 rawMeas = enumRes.meas;
                 rawCal = enumRes.cal;
-                if (!string.IsNullOrWhiteSpace(enumRes.fastDs))
+                if (string.IsNullOrWhiteSpace(dsInfo) && !string.IsNullOrWhiteSpace(enumRes.fastDs))
                     dsInfo = enumRes.fastDs;
-                cachePath = GetIncaCacheFilePath(expName, dsInfo);
             }
 
             var bgLoad = await Task.Run(() =>
@@ -558,6 +639,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
                     var dto = new IncaMetadataCacheDto
                     {
+                        ProjectName = cacheProjKey,
+                        DeviceSignature = deviceSig,
                         ExperimentName = expName,
                         DatasetInfo = dsInfo,
                         Measures = cacheMeasList,
@@ -687,6 +770,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             IsIncaConnected = true;
             _connectedAtUtc = DateTime.UtcNow;
             _lastAliveCheckUtc = DateTime.UtcNow;
+            _consecutiveStaTimeouts = 0;
+            System.Threading.Interlocked.Exchange(ref _isCheckingHeartbeat, 0);
             _incaPollTimer.Stop();
             _incaPollTimer.Start();
             _incaHeartbeatTimer.Stop();
@@ -710,7 +795,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var liveStat = await _incaTarget.RunOnStaAsync(() => _incaTarget.GetIncaLiveStatus());
             UpdateRunStateBadgeFromStatus(liveStat);
             UpdateMemoryPageBadge(connected: true, isWorkingPage: pageDetails.wp);
-            string cacheTag = bgLoad.usedCache ? "⚡ 本機專案快取秒連" : "✅ INCA 極速枚舉並已建立快取";
+            string cacheTag = bgLoad.usedCache
+                ? $"⚡ 命中 A2L 快取秒連（{cacheProjKey}）"
+                : $"✅ 建立新 A2L 快取（{cacheProjKey}）";
             StatusMessage = $"{cacheTag}：{_incaTarget.ExperimentName}（量測 {bgLoad.finalMeas.Count:N0} 個 / 標定 {calParamsFinal.Count:N0} 個），請按「▶ 啟動」開始讀取";
         }
         catch (Exception ex)
@@ -1375,14 +1462,37 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (_connectedAtUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds < 3.0)
                 return;
 
-            bool alive = await _incaTarget.RunOnStaAsync(() => _incaTarget.IsExperimentStillAlive(out _));
+            var aliveTask = _incaTarget.RunOnStaAsync(() => _incaTarget.IsExperimentStillAlive(out _));
+            var completed = await Task.WhenAny(aliveTask, Task.Delay(2000));
+            if (completed != aliveTask)
+            {
+                _consecutiveStaTimeouts++;
+                bool trigger = _consecutiveStaTimeouts >= 2;
+                Targets.IncaComTarget.LogHeartbeatTraceExternal(
+                    nameof(OnIncaHeartbeatTick),
+                    "StaTimeout2s",
+                    $"timeouts={_consecutiveStaTimeouts}; TriggeringDisconnect={trigger}");
+                if (!trigger)
+                    return;
+
+                _incaHeartbeatTimer.Stop();
+                _incaPollTimer.Stop();
+                _consecutiveStaTimeouts = 0;
+                _incaTarget.ForceDetachAndRotateSta();
+                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
+                ResetUiToOfflineState("⚠️ 偵測到 INCA 無回應或 Experiment 已關閉，已自動斷線。", showClosedBadge: true);
+                return;
+            }
+
+            _consecutiveStaTimeouts = 0;
+            bool alive = await aliveTask;
             _lastAliveCheckUtc = DateTime.UtcNow;
             if (!alive)
             {
                 _incaHeartbeatTimer.Stop();
                 _incaPollTimer.Stop();
                 _incaTarget.IsMonitoring = false;
-                await _incaTarget.DisconnectAsync();
+                await Task.WhenAny(_incaTarget.DisconnectAsync(), Task.Delay(1500));
                 EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
                 ResetUiToOfflineState("⚠️ 偵測到 INCA Experiment 已關閉，已自動斷線。", showClosedBadge: true);
             }
@@ -1396,6 +1506,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     private DateTime _connectedAtUtc = DateTime.MinValue;
     private DateTime _lastAliveCheckUtc = DateTime.MinValue;
+    private int _consecutiveStaTimeouts;
 
     private async void OnIncaPollTick(object? sender, EventArgs e)
     {
@@ -1416,9 +1527,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             totalSw = Stopwatch.StartNew();
             var sw = Stopwatch.StartNew();
             shouldMonitor = _incaTarget.IsMonitoring;
-            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= 0.6;
-            bool inGracePeriod = _connectedAtUtc != DateTime.MinValue && (DateTime.UtcNow - _connectedAtUtc).TotalSeconds < 3.0;
-            bool needAliveCheck = !inGracePeriod && (DateTime.UtcNow - _lastAliveCheckUtc).TotalSeconds >= 1.5;
+            double statusIntervalSec = shouldMonitor ? 0.6 : 1.0;
+            bool needStatusCheck = (DateTime.UtcNow - _lastIncaStatusCheckUtc).TotalSeconds >= statusIntervalSec;
+            if (!shouldMonitor && !needStatusCheck)
+                return;
 
             var activePollNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (shouldMonitor)
@@ -1458,15 +1570,6 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var comSw = Stopwatch.StartNew();
             var bg = await _incaTarget.RunOnStaAsync(() =>
             {
-                if (needAliveCheck && !_incaTarget.IsExperimentStillAlive(out string aliveReason))
-                {
-                    return (Valid: false, AliveFailed: true, AliveReason: aliveReason,
-                            StoppedByInca: false, StatusUpdated: false,
-                            Status: default((bool, bool, bool, string)),
-                            IsWp: _incaTarget.IsWorkingPage,
-                            Snapshot: new Dictionary<string, (double Val, long Ms)>());
-                }
-
                 if (!_incaTarget.ValidateBoundExperiment(out _))
                 {
                     return (Valid: false, AliveFailed: false, AliveReason: string.Empty,
@@ -1518,18 +1621,6 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         Status: liveStatus, IsWp: isWp, Snapshot: dict);
             });
 
-            if (needAliveCheck)
-                _lastAliveCheckUtc = DateTime.UtcNow;
-
-            if (bg.AliveFailed)
-            {
-                _incaPollTimer.Stop();
-                _incaTarget.IsMonitoring = false;
-                await _incaTarget.DisconnectAsync();
-                EcuVariableChineseDictionary.ResetProjectDynamicDescriptions();
-                ResetUiToOfflineState("⚠️ 偵測到 INCA Experiment 已關閉，已自動斷線。", showClosedBadge: true);
-                return;
-            }
             comSw.Stop();
             comReadMs = comSw.ElapsedMilliseconds;
             uiSw = Stopwatch.StartNew();

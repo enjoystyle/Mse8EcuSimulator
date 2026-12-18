@@ -28,6 +28,7 @@ public sealed class StaThreadDispatcher : IDisposable
     }
 
     public bool IsOnStaThread => Thread.CurrentThread == _thread;
+    public int StaThreadId => _thread.ManagedThreadId;
 
     private void RunLoop()
     {

@@ -83,7 +83,9 @@ public partial class IncaLauncherDialog : Window
     private bool _suppressWorkspaceExpSelectionChanged;
     private CancellationTokenSource? _scanCts;
     private readonly HashSet<string> _loadedProjectDatasets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _freshFetchedProjectsInSession = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _resolvedFolderBindings = new(StringComparer.OrdinalIgnoreCase);
+    private DispatcherTimer? _expFilterDebounceTimer;
     private int _treeSelectionVersion;
     private string? _pendingDefaultDatasetName;
     private string? _activeNodeBoundProject;
@@ -105,6 +107,7 @@ public partial class IncaLauncherDialog : Window
         Loaded += OnDialogLoaded;
         Closed += (_, _) =>
         {
+            _expFilterDebounceTimer?.Stop();
             var cts = _scanCts;
             _scanCts = null;
             try { cts?.Cancel(); cts?.Dispose(); } catch { }
@@ -778,7 +781,23 @@ public partial class IncaLauncherDialog : Window
         return roots;
     }
 
-    private void OnExpFilterChanged(object sender, TextChangedEventArgs e) => ApplyTreeFilter();
+    private void OnExpFilterChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_expFilterDebounceTimer == null)
+        {
+            _expFilterDebounceTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(220)
+            };
+            _expFilterDebounceTimer.Tick += (_, _) =>
+            {
+                _expFilterDebounceTimer.Stop();
+                ApplyTreeFilter();
+            };
+        }
+        _expFilterDebounceTimer.Stop();
+        _expFilterDebounceTimer.Start();
+    }
 
     private void ApplyTreeFilter()
     {
@@ -796,7 +815,36 @@ public partial class IncaLauncherDialog : Window
             if (matched != null)
                 filteredRoots.Add(matched);
         }
+
+        int matchedFolderCount = CountFoldersRecursive(filteredRoots);
+        if (q.Length <= 1 || matchedFolderCount > 25)
+            CollapseFoldersRecursive(filteredRoots);
+
         CatalogTreeView.ItemsSource = filteredRoots;
+    }
+
+    private static int CountFoldersRecursive(List<CatalogTreeNode> nodes)
+    {
+        int count = 0;
+        foreach (var n in nodes)
+        {
+            if (n.NodeKind == "Folder")
+                count++;
+            if (n.Children.Count > 0)
+                count += CountFoldersRecursive(n.Children);
+        }
+        return count;
+    }
+
+    private static void CollapseFoldersRecursive(List<CatalogTreeNode> nodes)
+    {
+        foreach (var n in nodes)
+        {
+            if (n.NodeKind == "Folder")
+                n.IsExpanded = false;
+            if (n.Children.Count > 0)
+                CollapseFoldersRecursive(n.Children);
+        }
     }
 
     private static CatalogTreeNode? FilterNodeRecursive(CatalogTreeNode node, string query)
@@ -925,11 +973,11 @@ public partial class IncaLauncherDialog : Window
 
             if (rec != null)
             {
-                if (!string.IsNullOrWhiteSpace(rec.ProjectName))
+                if (string.IsNullOrWhiteSpace(defProj) && !string.IsNullOrWhiteSpace(rec.ProjectName))
                     defProj = rec.ProjectName;
-                if (!string.IsNullOrWhiteSpace(rec.DatasetName))
+                if (string.IsNullOrWhiteSpace(defDs) && !string.IsNullOrWhiteSpace(rec.DatasetName))
                     defDs = rec.DatasetName;
-                if (!string.IsNullOrWhiteSpace(rec.ExperimentName))
+                if (string.IsNullOrWhiteSpace(defExp) && !string.IsNullOrWhiteSpace(rec.ExperimentName))
                     defExp = rec.ExperimentName;
             }
         }
@@ -1283,16 +1331,28 @@ public partial class IncaLauncherDialog : Window
             for (int i = 1; i < list.Count; i++)
             {
                 var d = list[i];
+                string disp = FormatDatasetDisplayName(proj, d);
                 if (string.Equals(d.Name, defDs, StringComparison.OrdinalIgnoreCase) ||
                     d.Name.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase) ||
                     d.Name.EndsWith("/" + defDs, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(d.FullDbPath, defDs, StringComparison.OrdinalIgnoreCase) ||
-                    d.FullDbPath.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase))
+                    d.FullDbPath.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase) ||
+                    d.FullDbPath.EndsWith("/" + defDs, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(disp, defDs, StringComparison.OrdinalIgnoreCase) ||
+                    disp.EndsWith("\\" + defDs, StringComparison.OrdinalIgnoreCase) ||
+                    disp.EndsWith("/" + defDs, StringComparison.OrdinalIgnoreCase))
                 {
                     selected = d;
                     selectedIdx = i;
                     break;
                 }
+            }
+
+            if (selectedIdx == 0)
+            {
+                string projKey = $"{proj.FolderPath}|{proj.Name}";
+                if (_freshFetchedProjectsInSession.Add(projKey))
+                    _ = RefreshProjectDatasetsForDefaultMatchAsync(proj);
             }
         }
 
@@ -1324,6 +1384,27 @@ public partial class IncaLauncherDialog : Window
                 DatasetList.SelectedIndex = 0;
             }
         });
+    }
+
+    private async Task RefreshProjectDatasetsForDefaultMatchAsync(IncaComTarget.IncaProjectEntry proj)
+    {
+        try
+        {
+            string? db = DatabaseCombo.SelectedItem as string;
+            var dsList = await _incaTarget.RunOnStaAsync(() =>
+                _incaTarget.FetchProjectDatasets(db, proj.FolderPath, proj.Name, proj.FullDbPath));
+            if (dsList.Count == 0)
+                return;
+
+            proj.Datasets.Clear();
+            proj.Datasets.AddRange(dsList);
+            _loadedProjectDatasets.Add($"{proj.FolderPath}|{proj.Name}");
+            SaveCatalogCacheAsync(db, _treeInfo);
+
+            if (ReferenceEquals(ProjectCombo.SelectedItem, proj))
+                ApplyDatasetFilter();
+        }
+        catch { }
     }
 
     private void OnOpenAndConnectClick(object sender, RoutedEventArgs e)

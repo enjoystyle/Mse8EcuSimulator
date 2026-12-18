@@ -50,6 +50,8 @@
                     <TreeView x:Name="CatalogTreeView"
                               Grid.Row="2"
                               BorderBrush="#E2E8F0"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              VirtualizingStackPanel.VirtualizationMode="Recycling"
                               SelectedItemChanged="OnCatalogTreeSelectedItemChanged"
                               MouseDoubleClick="OnCatalogTreeDoubleClick"
                               PreviewMouseRightButtonDown="OnCatalogTreePreviewMouseRightButtonDown"

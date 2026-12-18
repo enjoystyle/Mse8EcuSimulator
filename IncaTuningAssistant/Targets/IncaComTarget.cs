@@ -48,7 +48,7 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
     private readonly Dictionary<string, int> _consecutiveSlowCount = new(StringComparer.OrdinalIgnoreCase);
     private bool _slowProbedThisRound;
 
-    private readonly StaThreadDispatcher _sta = new();
+    private StaThreadDispatcher _sta = new();
     private dynamic? _inca;
     private dynamic? _experiment;
 
@@ -2535,15 +2535,11 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                                 break;
                             }
                         }
-                        finally
-                        {
-                            SafeReleaseCom(item);
-                        }
+                        catch { }
                     }
                 }
             }
             catch { }
-            finally { SafeReleaseCom(devices); }
         }
 
         // 保底判定：只要 INCA 已經在量測運行中，或已成功快取過量測/標定元素，代表硬體已就緒
@@ -2656,12 +2652,10 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         return true;
                     }
                     catch { }
-                    finally { SafeReleaseCom(item); }
                 }
             }
         }
         catch { }
-        finally { SafeReleaseCom(devices); }
 
         return false;
     }
@@ -3385,7 +3379,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         }
 
         object? opened = null;
-        bool transferredToField = false;
         try
         {
             dynamic incaApp = _inca ?? EnsureIncaAppOnSta();
@@ -3404,18 +3397,44 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (_experiment == null)
             {
                 _experiment = opened;
-                transferredToField = true;
             }
             _consecutiveAliveFails = 0;
             _consecutiveValidateFails = 0;
         }
         catch { }
-        finally
-        {
-            if (!transferredToField)
-                SafeReleaseCom(opened);
-        }
     }
+
+    public int CurrentStaThreadId => _sta.StaThreadId;
+
+    /// <summary>不等待卡死的 STA 佇列，立即將連線旗標清為離線並重建新的 STA 排程器供下次連線使用。</summary>
+    public void ForceDetachAndRotateSta()
+    {
+        IsConnected = false;
+        IsWorkingPage = true;
+        IsMeasuring = false;
+        IsMonitoring = false;
+        IsIncaRecording = false;
+        ExperimentName = string.Empty;
+        WorkspaceName = string.Empty;
+        DeviceNames.Clear();
+
+        var oldSta = _sta;
+        int oldTid = oldSta.StaThreadId;
+        _sta = new StaThreadDispatcher("IncaComStaWorker");
+        int newTid = _sta.StaThreadId;
+        try { oldSta.Dispose(); } catch { }
+        _expEnvironment = null;
+        _experiment = null;
+        _inca = null;
+        _boundExperimentName = string.Empty;
+        _consecutiveValidateFails = 0;
+        _consecutiveAliveFails = 0;
+        _connectedUtc = DateTime.MinValue;
+        LogHeartbeatTrace(nameof(ForceDetachAndRotateSta), "RotatedSta", $"oldStaTid={oldTid}; newStaTid={newTid}");
+    }
+
+    internal static void LogHeartbeatTraceExternal(string funcName, string condition, string detail, Exception? ex = null)
+        => LogHeartbeatTrace(funcName, condition, detail, ex);
 
     private static void LogHeartbeatTrace(string funcName, string condition, string detail, Exception? ex = null)
     {
@@ -3469,7 +3488,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             return true;
 
         object? activeExpObj = null;
-        bool transferredToField = false;
         try
         {
             dynamic incaApp = _inca ?? EnsureIncaAppOnSta();
@@ -3491,8 +3509,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 object? viewObj = incaApp.GetOpenedExperimentView();
                 if (viewObj == null)
                     viewClosed = true;
-                else
-                    SafeReleaseCom(viewObj);
             }
             catch { }
             if (viewClosed)
@@ -3505,9 +3521,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                 return false;
             }
 
-            // 官方 CHM: Experiment.IsExperiment() / IsMeasurementRunning() 驗證有效且未銷毀
+            // 官方 CHM: 僅呼叫 Experiment.IsExperiment() 驗證有效，不在心跳中額外呼叫 IsMeasurementRunning() 以免關閉瞬間觸發 4501
             bool isExp = Convert.ToBoolean(((dynamic)activeExpObj).IsExperiment());
-            bool isMeas = Convert.ToBoolean(((dynamic)activeExpObj).IsMeasurementRunning());
             if (!isExp)
             {
                 int fails = ++_consecutiveAliveFails;
@@ -3521,15 +3536,22 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             if (_experiment == null)
             {
                 _experiment = activeExpObj;
-                transferredToField = true;
             }
 
             _consecutiveAliveFails = 0;
-            LogHeartbeatTrace(nameof(IsExperimentStillAlive), "Alive", $"name={ExperimentName}; isMeas={isMeas}");
+            LogHeartbeatTrace(nameof(IsExperimentStillAlive), "Alive", $"name={ExperimentName}");
             return true;
         }
         catch (Exception ex)
         {
+            bool is4501 = ex.Message.Contains("4501", StringComparison.OrdinalIgnoreCase) ||
+                          ex.Message.Contains("experiment is not valid", StringComparison.OrdinalIgnoreCase);
+            if (is4501)
+            {
+                LogHeartbeatTrace(nameof(IsExperimentStillAlive), "Com4501ImmediateDisconnect", "4501 detected", ex);
+                reason = "偵測到 INCA Experiment 已關閉 (4501)，已自動斷線。";
+                return false;
+            }
             if (IsComDisconnectException(ex))
             {
                 int fails = ++_consecutiveAliveFails;
@@ -3546,11 +3568,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             }
 
             return true;
-        }
-        finally
-        {
-            if (!transferredToField)
-                SafeReleaseCom(activeExpObj);
         }
     }
 
@@ -3620,10 +3637,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
             // 一般 C# 例外 (如 0x80131500) 或暫時性 COM 忙碌 (0x80010001 / 0x8001010A) 不切斷連線
             return true;
-        }
-        finally
-        {
-            SafeReleaseCom(activeExpObj);
         }
     }
 
@@ -4176,13 +4189,11 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                         SafeReleaseCom(projObj);
                         SafeReleaseCom(rpObj);
                         SafeReleaseCom(wpObj);
-                        SafeReleaseCom(item);
                     }
                 }
             }
         }
         catch { }
-        finally { SafeReleaseCom(devices); }
 
         return false;
     }
@@ -4268,7 +4279,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
                     {
                         SafeReleaseCom(dsObj);
                         SafeReleaseCom(projObj);
-                        SafeReleaseCom(devObj);
                     }
                 }
                 if (ecuInfos.Count > 0)
@@ -4278,10 +4288,6 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             }
         }
         catch { }
-        finally
-        {
-            SafeReleaseCom(devices);
-        }
 
         return (expName, dsInfo);
     }

@@ -39,8 +39,9 @@ public sealed class AutoFuelConfig
     public double StoichAfr { get; set; } = 14.7;                 // 化學計量比 (純汽油 14.7 / E10 14.1)
     public double FallbackTargetLambda { get; set; } = 1.0;       // 找不到 Lambda Map 時的預設目標 Lambda
 
-    // 2. 外部 AFR / 誤差來源通道設定
+    // 2. 外部 AFR / Lambda / 誤差來源通道設定
     public string MeasuredAfrChannel { get; set; } = "AFR_NTK_415";
+    public bool WidebandUnitIsLambda { get; set; } = false;
     public O2CalcMode O2Mode { get; set; } = O2CalcMode.Ratio;
     public double O2TargetRef { get; set; } = 1.000;
 
@@ -181,14 +182,23 @@ public sealed class MapAutoCalibrator
             if (lamMeta != null)
                 targetLambda = lamMeta.Lookup2D(axisXVal, axisYVal);
         }
-        CurrentTargetAfr = targetLambda * Config.StoichAfr;
+        CurrentTargetAfr = Config.WidebandUnitIsLambda ? targetLambda : (targetLambda * Config.StoichAfr);
         CurrentErrorPct = ComputeErrorPct(measuredSourceVal, CurrentTargetAfr);
 
         if (!Config.IsRunning)
         {
-            StatusBanner = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
-                ? $"待命中 [內部 O2] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={measuredSourceVal:F3}"
-                : $"待命中 [外部AFR] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標 AFR: {CurrentTargetAfr:F2} (λ={targetLambda:F3})";
+            if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+            {
+                StatusBanner = $"待命中 [內部 O2] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={measuredSourceVal:F3}";
+            }
+            else if (Config.WidebandUnitIsLambda)
+            {
+                StatusBanner = $"待命中 [外部λ] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標 λ: {targetLambda:F3}";
+            }
+            else
+            {
+                StatusBanner = $"待命中 [外部AFR] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標 AFR: {CurrentTargetAfr:F2} (λ={targetLambda:F3})";
+            }
             return false;
         }
 
@@ -206,6 +216,15 @@ public sealed class MapAutoCalibrator
             {
                 ResetLockTimer();
                 StatusBanner = "⏸ 非閉迴路區域，暫停修正";
+                return false;
+            }
+        }
+        else if (Config.WidebandUnitIsLambda)
+        {
+            if (measuredSourceVal < 0.4 || measuredSourceVal > 2.0)
+            {
+                ResetLockTimer();
+                StatusBanner = "暫停採樣（Lambda 感測器未就緒）";
                 return false;
             }
         }
@@ -256,8 +275,9 @@ public sealed class MapAutoCalibrator
         {
             _afrSum += measuredSourceVal;
             _afrSamples++;
-            double avgAfr = _afrSum / _afrSamples;
-            CurrentErrorPct = ((avgAfr / Math.Max(9.0, CurrentTargetAfr)) - 1.0) * 100.0;
+            double avgVal = _afrSum / _afrSamples;
+            double minRef = Config.WidebandUnitIsLambda ? 0.3 : 9.0;
+            CurrentErrorPct = ((avgVal / Math.Max(minRef, CurrentTargetAfr)) - 1.0) * 100.0;
         }
 
         string cellCoord = $"[Y={fuelMeta.AxisY[_lockedRow]:G4}, X={fuelMeta.AxisX[_lockedCol]:G5}]";
@@ -281,8 +301,10 @@ public sealed class MapAutoCalibrator
             _cellStates[(fuelMeta.Name, _lockedRow, _lockedCol)] = CellCalState.Completed;
             TryStartSegmentRecording(fuelMeta, _lockedRow, _lockedCol, target, channels ?? Array.Empty<DaqChannelItem>());
             string detail = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
-                ? $"平均 fr_w Trim={CurrentErrorPct:+0.00;-0.00;0.00}%"
-                : $"實測 AFR={(_afrSum / _afrSamples):F2} / 目標={CurrentTargetAfr:F2}";
+                ? $"平均 O2 Trim={CurrentErrorPct:+0.00;-0.00;0.00}%"
+                : Config.WidebandUnitIsLambda
+                    ? $"實測 λ={(_afrSum / _afrSamples):F3} / 目標={CurrentTargetAfr:F3}"
+                    : $"實測 AFR={(_afrSum / _afrSamples):F2} / 目標={CurrentTargetAfr:F2}";
             StatusBanner = $"🟢 格點 {cellCoord} 修正完成！{detail} (誤差 {CurrentErrorPct:+0.00;-0.00;0.00}% 落入 {negDeadband:+0.0;-0.0}% ~ +{posDeadband:0.0}%)";
             _holdTimerSec = 0.0;
             _afrSum = 0.0;
@@ -567,7 +589,8 @@ public sealed class MapAutoCalibrator
                 ? measuredSourceVal - Config.O2TargetRef
                 : ((measuredSourceVal / Math.Max(0.001, Config.O2TargetRef)) - 1.0) * 100.0;
         }
-        return ((measuredSourceVal / Math.Max(9.0, targetAfr)) - 1.0) * 100.0;
+        double minRef = Config.WidebandUnitIsLambda ? 0.3 : 9.0;
+        return ((measuredSourceVal / Math.Max(minRef, targetAfr)) - 1.0) * 100.0;
     }
 
     private static int FindNearestAxisIndex(double[] axis, double value, out double absDiff)

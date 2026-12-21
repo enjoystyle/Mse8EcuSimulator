@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Data;
 using System.Globalization;
 using System.IO;
@@ -248,9 +250,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelAfrMode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelO2Mode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
     private int _autoFuelSourceModeIndex = 0;
     public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0;
     public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
+    private int _autoFuelWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
+    public bool IsAutoFuelStoichVisible => AutoFuelSourceModeIndex == 0 && AutoFuelWidebandUnitIndex == 0;
     [ObservableProperty] private string _o2ClosedLoopTempParam = string.Empty;
     [ObservableProperty] private string _o2TempCurrentValueDisplay = "—";
     [ObservableProperty] private double _o2ForceOpenLoopTempC = 140.0;
@@ -296,11 +303,15 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSteadyAfrMode))]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2Mode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyVarAlignMode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadySingleSourceChannelVisible))]
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
     private int _steadyErrorSourceModeIndex = 0;
     public bool IsSteadyAfrMode => SteadyErrorSourceModeIndex == 0;
     public bool IsSteadyO2Mode => SteadyErrorSourceModeIndex == 1;
+    public bool IsSteadyVarAlignMode => SteadyErrorSourceModeIndex == 2;
+    public bool IsSteadySingleSourceChannelVisible => SteadyErrorSourceModeIndex != 2;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
     private int _steadyWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
@@ -320,6 +331,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _steadyTargetLambdaMap = "KFLBTS";
     [ObservableProperty] private string _steadyFuelCutChannel = string.Empty;
     [ObservableProperty] private string _steadyTempChannel = string.Empty;
+    [ObservableProperty] private string _steadyTargetRefChannel = string.Empty;
+    [ObservableProperty] private string _steadyCurrentCalcChannel = string.Empty;
+    [ObservableProperty] private string _steadySecondaryYChannel = string.Empty;
+    [ObservableProperty] private string _steadyMapFuelOutputChannel = string.Empty;
+    [ObservableProperty] private string _steadyTpsFuelOutputChannel = string.Empty;
+    [ObservableProperty] private string _steadyBaroRefChannel = string.Empty;
+    [ObservableProperty] private int _steadyPreviewVisualVersion;
+    private bool _isAutoSolvingSteady;
     [ObservableProperty] private double _steadyMinTempC = 65.0;
     [ObservableProperty] private double _steadyGain = 0.65;
     [ObservableProperty] private double _steadyMaxStepPct = 5.0;
@@ -349,13 +368,67 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     protected void RefreshSteadyRecordsTargetBand()
     {
         foreach (var rec in SteadyCalibrator.Records)
+        {
             rec.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+            rec.UpdateDualTableDiffStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+        }
+    }
+
+    private void OnSteadyRecordsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems != null)
+        {
+            foreach (var item in e.OldItems)
+            {
+                if (item is SteadyPointRecord oldRec)
+                    oldRec.PropertyChanged -= OnSteadyRecordPropertyChanged;
+            }
+        }
+        if (e.NewItems != null)
+        {
+            foreach (var item in e.NewItems)
+            {
+                if (item is SteadyPointRecord newRec)
+                    newRec.PropertyChanged += OnSteadyRecordPropertyChanged;
+            }
+        }
+
+        AutoRefreshSteadyPreviewIfModeA();
+    }
+
+    private void OnSteadyRecordPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SteadyPointRecord.IsEnabled))
+            AutoRefreshSteadyPreviewIfModeA();
+    }
+
+    private void AutoRefreshSteadyPreviewIfModeA()
+    {
+        if (_isAutoSolvingSteady || SteadyModeIndex != 0)
+            return;
+        if (SteadyCalibrator.Records.Count == 0)
+            return;
+
+        _isAutoSolvingSteady = true;
+        try
+        {
+            RunSteadyRidgeSolve(updateBanner: false);
+        }
+        catch
+        {
+            // 自動預覽更新失敗不中斷使用者操作
+        }
+        finally
+        {
+            _isAutoSolvingSteady = false;
+        }
     }
 
     protected CalibrationEditorViewModelBase(CalibrationData calibration, ICalibrationTarget target)
     {
         _calibration = calibration;
         _target = target;
+        SteadyCalibrator.Records.CollectionChanged += OnSteadyRecordsCollectionChanged;
     }
 
     // =========================================================================
@@ -641,6 +714,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             O2TempParam = O2ClosedLoopTempParam,
             O2ForceTempC = O2ForceOpenLoopTempC,
             AutoFuelSourceModeIndex = AutoFuelSourceModeIndex,
+            AutoFuelWidebandUnitIndex = AutoFuelWidebandUnitIndex,
             AutoFuelErrorSourceChannel = AutoFuelErrorSourceChannel,
             AutoFuelO2CalcModeIndex = AutoFuelO2CalcModeIndex,
             AutoFuelO2TargetRef = AutoFuelO2TargetRef,
@@ -692,7 +766,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadyMaxStepPct = SteadyMaxStepPct,
             SteadyMaxTotalTrimPct = SteadyMaxTotalTrimPct,
             SteadyTargetMinPct = SteadyTargetMinPct,
-            SteadyTargetMaxPct = SteadyTargetMaxPct
+            SteadyTargetMaxPct = SteadyTargetMaxPct,
+            SteadyTargetRefChannel = SteadyTargetRefChannel,
+            SteadyCurrentCalcChannel = SteadyCurrentCalcChannel,
+            SteadySecondaryYChannel = SteadySecondaryYChannel,
+            SteadyMapFuelOutputChannel = SteadyMapFuelOutputChannel,
+            SteadyTpsFuelOutputChannel = SteadyTpsFuelOutputChannel,
+            SteadyBaroRefChannel = SteadyBaroRefChannel
         };
 
         foreach (var slot in KpiSlots)
@@ -824,6 +904,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             _savedOriginalO2TempThreshold = null;
 
             AutoFuelSourceModeIndex = profile.AutoFuelSourceModeIndex;
+            AutoFuelWidebandUnitIndex = profile.AutoFuelWidebandUnitIndex;
             AutoFuelErrorSourceChannel = !string.IsNullOrWhiteSpace(profile.AutoFuelErrorSourceChannel)
                 ? profile.AutoFuelErrorSourceChannel
                 : profile.AfrChannel;
@@ -896,6 +977,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadyMaxTotalTrimPct = profile.SteadyMaxTotalTrimPct > 0 ? profile.SteadyMaxTotalTrimPct : 25.0;
             SteadyTargetMinPct = profile.SteadyTargetMinPct;
             SteadyTargetMaxPct = profile.SteadyTargetMaxPct;
+            SteadyTargetRefChannel = profile.SteadyTargetRefChannel ?? string.Empty;
+            SteadyCurrentCalcChannel = profile.SteadyCurrentCalcChannel ?? string.Empty;
+            SteadySecondaryYChannel = profile.SteadySecondaryYChannel ?? string.Empty;
+            SteadyMapFuelOutputChannel = profile.SteadyMapFuelOutputChannel ?? string.Empty;
+            SteadyTpsFuelOutputChannel = profile.SteadyTpsFuelOutputChannel ?? string.Empty;
+            SteadyBaroRefChannel = profile.SteadyBaroRefChannel ?? string.Empty;
             RefreshSteadyRecordsTargetBand();
 
             AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
@@ -1125,12 +1212,15 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     }
 
     [RelayCommand]
-    private void SolveSteadyLeastSquares()
+    private void SolveSteadyLeastSquares() => RunSteadyRidgeSolve(updateBanner: true);
+
+    private void RunSteadyRidgeSolve(bool updateBanner)
     {
         var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
         if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
         {
-            SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            if (updateBanner)
+                SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
             return;
         }
 
@@ -1142,11 +1232,68 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         RefreshSteadyRecordsTargetBand();
         RebuildSteadyMapPreviewView();
 
-        int activeCount = SteadyCalibrator.Records.Count(r => r.IsEnabled);
-        double avgAbsRes = activeCount > 0
-            ? SteadyCalibrator.Records.Where(r => r.IsEnabled && r.PredictedResidualPct.HasValue).Average(r => Math.Abs(r.PredictedResidualPct!.Value))
-            : 0;
-        SteadyStatusBanner = $"🧮 聯立求解完成（參與 {activeCount} 筆定速點，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
+        if (updateBanner)
+        {
+            var resList = SteadyCalibrator.Records
+                .Where(r => r.IsEnabled && r.PredictedResidualPct.HasValue)
+                .Select(r => Math.Abs(r.PredictedResidualPct!.Value))
+                .ToList();
+            int activeCount = SteadyCalibrator.Records.Count(r => r.IsEnabled);
+            double avgAbsRes = resList.Count > 0 ? resList.Average() : 0;
+            SteadyStatusBanner = $"🧮 聯立求解完成（參與 {activeCount} 筆定速點，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
+        }
+    }
+
+    [RelayCommand]
+    private void ProjectSecondaryTablePreview()
+    {
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            return;
+        }
+
+        double[,] curMap = _target.ReadMap2D(meta.Name);
+        SteadyCalibrator.EnsureSnapshot(meta.Name, curMap);
+
+        double? baroRef = null;
+        if (!string.IsNullOrWhiteSpace(SteadyBaroRefChannel))
+        {
+            var ch = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, SteadyBaroRefChannel.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (ch != null && ch.CurrentValue > 0)
+                baroRef = ch.CurrentValue;
+        }
+
+        double[,]? mainRefMap = null;
+        double[]? mainAxisX = null;
+        string mainName = AutoFuelTargetMapName.Trim();
+        if (!string.IsNullOrWhiteSpace(mainName) && !string.Equals(mainName, meta.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            var mainMeta = _target.GetParameterMetadata(mainName);
+            if (mainMeta != null && mainMeta.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+            {
+                mainRefMap = _target.ReadMap2D(mainMeta.Name);
+                mainAxisX = mainMeta.AxisX;
+            }
+        }
+
+        var result = SteadyCalibrator.ProjectSecondaryTable(
+            curMap, meta.AxisX, meta.AxisY, SteadyLambda, SteadyMaxTotalTrimPct, baroRef, mainRefMap, mainAxisX);
+
+        if (result.UsedPointCount == 0)
+        {
+            SteadyStatusBanner = "⚠️ 無可用實測點進行副表投影（請先記錄包含負壓基礎油量輸出或目標基準值的定速點）";
+            return;
+        }
+
+        if (SteadyMapPreviewModeIndex != (int)SteadyMapPreviewMode.PredictedNewValue)
+            SteadyMapPreviewModeIndex = (int)SteadyMapPreviewMode.PredictedNewValue;
+        else
+            RebuildSteadyMapPreviewView();
+
+        SteadyPreviewVisualVersion++;
+        SteadyStatusBanner = $"📐 副表投影預覽完成（採用 {result.UsedPointCount} 筆實測點，飽和區平推 {result.ClampedCellCount} 格以紫底標示；確認後按「✔ 套用建議至 MAP」才寫入 ECU）";
     }
 
     [RelayCommand]
@@ -1160,16 +1307,18 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             return;
         }
 
-        if (SteadyCalibrator.LastSolvedDeltaPct == null)
+        if (SteadyCalibrator.LastSolvedDeltaPct == null && SteadyCalibrator.LastProjectedValueMap == null)
             SolveSteadyLeastSquares();
 
         double[,]? delta = SteadyCalibrator.LastSolvedDeltaPct;
-        if (delta == null) return;
+        double[,]? projMap = SteadyCalibrator.LastProjectedValueMap;
+        if (delta == null && projMap == null) return;
 
         double[,] beforeMap = _target.ReadMap2D(meta.Name);
         int rows = beforeMap.GetLength(0);
         int cols = beforeMap.GetLength(1);
-        if (delta.GetLength(0) != rows || delta.GetLength(1) != cols)
+        bool hasProj = projMap != null && projMap.GetLength(0) == rows && projMap.GetLength(1) == cols;
+        if (!hasProj && (delta == null || delta.GetLength(0) != rows || delta.GetLength(1) != cols))
         {
             SteadyStatusBanner = "目標 MAP 維度與求解結果不相符，請重新求解。";
             return;
@@ -1184,13 +1333,22 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         {
             for (int c = 0; c < cols; c++)
             {
-                double dPct = delta[r, c];
-                if (Math.Abs(dPct) < 1e-4)
+                double candidate;
+                if (hasProj)
                 {
-                    afterMap[r, c] = beforeMap[r, c];
-                    continue;
+                    candidate = projMap![r, c];
                 }
-                double candidate = beforeMap[r, c] * (1.0 + dPct / 100.0);
+                else
+                {
+                    double dPct = delta![r, c];
+                    if (Math.Abs(dPct) < 1e-4)
+                    {
+                        afterMap[r, c] = beforeMap[r, c];
+                        continue;
+                    }
+                    candidate = beforeMap[r, c] * (1.0 + dPct / 100.0);
+                }
+
                 double baseVal = baseSnapshot[r, c];
                 if (Math.Abs(baseVal) > 1e-9)
                 {
@@ -1325,6 +1483,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         int cols = curMap.GetLength(1);
         double[,]? delta = SteadyCalibrator.LastSolvedDeltaPct;
         double[,]? weight = SteadyCalibrator.LastAccumulatedWeight;
+        double[,]? projMap = SteadyCalibrator.LastProjectedValueMap;
+        bool hasProj = projMap != null && projMap.GetLength(0) == rows && projMap.GetLength(1) == cols;
 
         var dt = new DataTable();
         dt.Columns.Add(new DataColumn("RowAxisCol", typeof(string)) { Caption = "Y \\ X", ReadOnly = true });
@@ -1343,10 +1503,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             {
                 double d = (delta != null && r < delta.GetLength(0) && c < delta.GetLength(1)) ? delta[r, c] : 0;
                 double w = (weight != null && r < weight.GetLength(0) && c < weight.GetLength(1)) ? weight[r, c] : 0;
+                bool isSat = SteadyCalibrator.IsCellSaturatedClamped(r, c);
                 row[c + 1] = mode switch
                 {
-                    SteadyMapPreviewMode.AccumulatedWeight => w > 1e-4 ? w.ToString("F2", CultureInfo.InvariantCulture) : "—",
-                    SteadyMapPreviewMode.PredictedNewValue => Math.Round(curMap[r, c] * (1.0 + d / 100.0), 4).ToString("G6", CultureInfo.InvariantCulture),
+                    SteadyMapPreviewMode.AccumulatedWeight => w > 1e-4 ? w.ToString("F2", CultureInfo.InvariantCulture) : (isSat ? "飽和平推" : "—"),
+                    SteadyMapPreviewMode.PredictedNewValue => hasProj
+                        ? projMap![r, c].ToString("G6", CultureInfo.InvariantCulture)
+                        : Math.Round(curMap[r, c] * (1.0 + d / 100.0), 4).ToString("G6", CultureInfo.InvariantCulture),
                     _ => Math.Abs(d) > 1e-4 ? d.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + "%" : "0.00%"
                 };
             }
@@ -1354,6 +1517,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         }
 
         SteadyMapPreviewView = dt.DefaultView;
+        SteadyPreviewVisualVersion++;
     }
 
     [RelayCommand]
@@ -1647,6 +1811,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         cfg.MeasuredAfrChannel = !string.IsNullOrWhiteSpace(AutoFuelErrorSourceChannel)
             ? AutoFuelErrorSourceChannel.Trim()
             : AutoFuelAfrChannelName.Trim();
+        cfg.WidebandUnitIsLambda = AutoFuelWidebandUnitIndex == 1;
         cfg.O2Mode = AutoFuelO2CalcModeIndex == 1 ? O2CalcMode.Percentage : O2CalcMode.Ratio;
         cfg.O2TargetRef = AutoFuelO2TargetRef;
         cfg.StoichAfr = AutoFuelStoichAfr;

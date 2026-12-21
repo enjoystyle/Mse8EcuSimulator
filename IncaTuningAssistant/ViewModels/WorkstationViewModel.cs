@@ -270,10 +270,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
         double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
         double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
-        double measured = tryReadChannel(SteadyErrorChannel)
-            ?? (SteadyErrorSourceModeIndex == 0
-                ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
-                : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0));
+        double measured = SteadyErrorSourceModeIndex == 2
+            ? (tryReadChannel(SteadyCurrentCalcChannel) ?? 0.0)
+            : (tryReadChannel(SteadyErrorChannel)
+                ?? (SteadyErrorSourceModeIndex == 0
+                    ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
+                    : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0)));
 
         double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
         double errPct = ComputeSteadyErrorPct(measured, targetVal);
@@ -311,10 +313,23 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 return;
             }
         }
-
-        if (SteadyCalibrator.TickSteadyMonitor(x, y, measured, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2, out double avgMeasured, out double progSec))
+        else if (SteadyErrorSourceModeIndex == 2)
         {
-            var rec = BuildSteadyPointFromLive(tryReadChannel, out string errMsg, overrideMeasured: avgMeasured);
+            if (Math.Abs(measured) <= 1e-6 || Math.Abs(targetVal) <= 1e-6)
+            {
+                SteadyCalibrator.ResetSteadyBuffer();
+                SteadyStatusBanner = "⏸ 等待目標基準／目前計算變數數值就緒...";
+                return;
+            }
+        }
+
+        if (SteadyCalibrator.TickSteadyMonitor(x, y, measured, targetVal, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2, out double avgMeasured, out double avgTargetVal, out double progSec))
+        {
+            var rec = BuildSteadyPointFromLive(
+                tryReadChannel,
+                out string errMsg,
+                overrideMeasured: avgMeasured,
+                overrideTarget: SteadyErrorSourceModeIndex == 2 ? avgTargetVal : null);
             if (rec == null)
             {
                 SteadyStatusBanner = errMsg;
@@ -338,6 +353,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     {
         if (SteadyErrorSourceModeIndex == 1)
             return SteadyO2TargetRef;
+        if (SteadyErrorSourceModeIndex == 2)
+            return tryReadChannel(SteadyTargetRefChannel) ?? 0.0;
 
         double targetLam = 1.0;
         if (SteadyTargetLambdaModeIndex == 0)
@@ -363,6 +380,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 ? measuredVal - targetVal
                 : ((measuredVal / Math.Max(0.001, targetVal)) - 1.0) * 100.0;
         }
+        if (SteadyErrorSourceModeIndex == 2)
+        {
+            return (Math.Abs(measuredVal) > 1e-6 && Math.Abs(targetVal) > 1e-6)
+                ? ((targetVal / measuredVal) - 1.0) * 100.0
+                : 0.0;
+        }
         double minRef = SteadyWidebandUnitIndex == 0 ? 9.0 : 0.3;
         return ((measuredVal / Math.Max(minRef, targetVal)) - 1.0) * 100.0;
     }
@@ -370,7 +393,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private SteadyPointRecord? BuildSteadyPointFromLive(
         Func<string?, double?> tryReadChannel,
         out string errMsg,
-        double? overrideMeasured = null)
+        double? overrideMeasured = null,
+        double? overrideTarget = null)
     {
         errMsg = string.Empty;
         var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
@@ -382,26 +406,40 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
         double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
         double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
-        double measured = overrideMeasured ?? (tryReadChannel(SteadyErrorChannel)
-            ?? (SteadyErrorSourceModeIndex == 0
-                ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
-                : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0)));
+        double measured = overrideMeasured ?? (SteadyErrorSourceModeIndex == 2
+            ? (tryReadChannel(SteadyCurrentCalcChannel) ?? 0.0)
+            : (tryReadChannel(SteadyErrorChannel)
+                ?? (SteadyErrorSourceModeIndex == 0
+                    ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
+                    : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0))));
 
-        double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
+        double targetVal = overrideTarget ?? ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
         double errPct = ComputeSteadyErrorPct(measured, targetVal);
         var neighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(meta.AxisX, meta.AxisY, x, y);
+
+        double? secondaryY = tryReadChannel(SteadySecondaryYChannel);
+        double? mapFuelOut = tryReadChannel(SteadyMapFuelOutputChannel);
+        double? tpsFuelOut = tryReadChannel(SteadyTpsFuelOutputChannel);
+        double? dualDiffPct = (mapFuelOut.HasValue && tpsFuelOut.HasValue && Math.Abs(mapFuelOut.Value) > 1e-6)
+            ? Math.Round(((tpsFuelOut.Value / mapFuelOut.Value) - 1.0) * 100.0, 2)
+            : null;
 
         var rec = new SteadyPointRecord
         {
             Timestamp = DateTime.Now.ToString("HH:mm:ss"),
             X = Math.Round(x, 2),
             Y = Math.Round(y, 2),
+            SecondaryY = secondaryY.HasValue ? Math.Round(secondaryY.Value, 2) : null,
             MeasuredValue = Math.Round(measured, 3),
             TargetValue = Math.Round(targetVal, 3),
             ErrorPct = Math.Round(errPct, 2),
+            MapFuelOutput = mapFuelOut.HasValue ? Math.Round(mapFuelOut.Value, 4) : null,
+            TpsFuelOutput = tpsFuelOut.HasValue ? Math.Round(tpsFuelOut.Value, 4) : null,
+            DualTableDiffPct = dualDiffPct,
             Neighbors = neighbors
         };
         rec.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+        rec.UpdateDualTableDiffStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
         return rec;
     }
 
@@ -573,6 +611,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     "EnterHasOpened",
                     $"staTid={_incaTarget.CurrentStaThreadId}");
                 var hasOpenedTask = _incaTarget.RunOnStaAsync(() => _incaTarget.HasOpenedExperiment());
+                bool hasOpened = false;
+                bool hasOpenedTimedOut = false;
                 if (await Task.WhenAny(hasOpenedTask, Task.Delay(5000)) != hasOpenedTask)
                 {
                     Targets.IncaComTarget.LogHeartbeatTraceExternal(
@@ -581,20 +621,59 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         $"staTid={_incaTarget.CurrentStaThreadId}");
                     _incaTarget.ForceDetachAndRotateSta();
                     IsIncaConnected = false;
-                    StatusMessage = "⚠️ 檢查 INCA 狀態逾時（HasOpenedExperiment 超過 5 秒未回應），請確認 INCA 視窗後再重試";
-                    return;
+                    hasOpenedTimedOut = true;
+                    StatusMessage = "⚠️ 檢查 INCA 狀態逾時（HasOpenedExperiment 超過 5 秒未回應），將提供智慧啟動器選擇專案";
                 }
-                bool hasOpened = await hasOpenedTask;
+                else
+                {
+                    hasOpened = await hasOpenedTask;
+                }
                 Targets.IncaComTarget.LogHeartbeatTraceExternal(
                     nameof(ConnectIncaExperimentInternalAsync),
                     "AfterHasOpened",
-                    $"hasOpened={hasOpened}; staTid={_incaTarget.CurrentStaThreadId}");
+                    $"hasOpened={hasOpened}; timedOut={hasOpenedTimedOut}; staTid={_incaTarget.CurrentStaThreadId}");
+
+                if (hasOpenedTimedOut)
+                {
+                    // HasOpenedExperiment 逾時不代表「未開啟 Experiment」；先關閉進度條並讓使用者選擇直接重試連線或開啟智慧啟動器
+                    IsConnectingInca = false;
+                    ConnectProgressValue = 0;
+                    ConnectProgressText = string.Empty;
+                    ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
+
+                    var choice = MessageBox.Show(
+                        "檢查 INCA 狀態逾時（HasOpenedExperiment 超過 5 秒未回應）。\n" +
+                        "常見原因：INCA 剛關閉／開啟 Experiment 尚未完成，或 INCA 出現錯誤訊息視窗（例如 Transport Layer Failure）。\n\n" +
+                        "• 按「是」：直接重試連線目前開啟的 Experiment\n" +
+                        "• 按「否」：開啟「INCA 智慧啟動器」選擇專案\n" +
+                        "• 按「取消」：先回到離線畫面（可先確認 INCA 視窗後再按連線）",
+                        "連線 INCA 逾時",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning);
+
+                    if (choice == MessageBoxResult.Cancel)
+                    {
+                        IsIncaConnected = false;
+                        StatusMessage = "已取消連線（INCA COM 暫時無回應，請確認 INCA 視窗後再重試）。";
+                        return;
+                    }
+
+                    if (choice == MessageBoxResult.Yes)
+                    {
+                        hasOpened = true;
+                        hasOpenedTimedOut = false;
+                        IsConnectingInca = true;
+                        ConnectProgressValue = 20;
+                        ConnectProgressText = "正在重試連線至 INCA Experiment...";
+                        await Task.Yield();
+                    }
+                }
 
                 string connMsg;
                 string? launchedDb = null;
                 string? launchedFolder = null;
                 string? launchedItemName = null;
-                if (hasOpened || App.AutoDiagSeconds > 0 || !string.IsNullOrWhiteSpace(App.VerifyMapQuery))
+                if (hasOpened || (!hasOpenedTimedOut && (App.AutoDiagSeconds > 0 || !string.IsNullOrWhiteSpace(App.VerifyMapQuery))))
                 {
                     Targets.IncaComTarget.LogHeartbeatTraceExternal(
                         nameof(ConnectIncaExperimentInternalAsync),
@@ -620,22 +699,25 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 }
                 else
                 {
-                    // 未開啟 INCA 或未開啟 Experiment：先關閉主畫面進度條，再彈出確認提示
+                    // 未開啟 INCA 或未開啟 Experiment：先關閉主畫面進度條，再彈出確認提示（逾時分支已詢問過，直接開啟智慧啟動器）
                     IsConnectingInca = false;
                     ConnectProgressValue = 0;
                     ConnectProgressText = string.Empty;
                     ConnectIncaExperimentCommand.NotifyCanExecuteChanged();
 
-                    var ask = MessageBox.Show(
-                        "目前尚未開啟 INCA Experiment，是否要啟動／喚起 INCA 並開啟專案挑選器？",
-                        "連線 INCA",
-                        MessageBoxButton.YesNo,
-                        MessageBoxImage.Question);
-                    if (ask != MessageBoxResult.Yes)
+                    if (!hasOpenedTimedOut)
                     {
-                        IsIncaConnected = false;
-                        StatusMessage = "已取消開啟 INCA。";
-                        return;
+                        var ask = MessageBox.Show(
+                            "目前尚未開啟 INCA Experiment，是否要啟動／喚起 INCA 並開啟專案挑選器？",
+                            "連線 INCA",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Question);
+                        if (ask != MessageBoxResult.Yes)
+                        {
+                            IsIncaConnected = false;
+                            StatusMessage = "已取消開啟 INCA。";
+                            return;
+                        }
                     }
 
                     var launcher = new Views.IncaLauncherDialog(_incaTarget)
@@ -1914,6 +1996,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         SteadyXChannel,
                         SteadyYChannel,
                         SteadyErrorChannel,
+                        SteadyTargetRefChannel,
+                        SteadyCurrentCalcChannel,
+                        SteadySecondaryYChannel,
+                        SteadyMapFuelOutputChannel,
+                        SteadyTpsFuelOutputChannel,
+                        SteadyBaroRefChannel,
                         SteadyTargetLambdaModeIndex == 0 ? SteadyTargetLambdaSignal : null,
                         SteadyFuelCutChannel,
                         SteadyTempChannel
@@ -2069,7 +2157,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             string afErrChannel = !string.IsNullOrWhiteSpace(AutoFuelErrorSourceChannel)
                 ? AutoFuelErrorSourceChannel
                 : AutoFuelAfrChannelName;
-            double afSrcVal = TryReadChannel(afErrChannel) ?? (AutoFuelSourceModeIndex == 0 ? (_incaLiveState.lambda_ist * AutoFuelStoichAfr) : (AutoFuelO2CalcModeIndex == 1 ? 0.0 : 1.0));
+            double afSrcVal = TryReadChannel(afErrChannel)
+                ?? (AutoFuelSourceModeIndex == 0
+                    ? (AutoFuelWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * AutoFuelStoichAfr : _incaLiveState.lambda_ist)
+                    : (AutoFuelO2CalcModeIndex == 1 ? 0.0 : 1.0));
             double afRpm = TryReadChannel(AutoFuelRpmChannel) ?? _incaLiveState.nmot_w;
             double afLoad = TryReadChannel(AutoFuelLoadChannel) ?? _incaLiveState.rl_w;
             double? afFuelCutVal = TryReadChannel(AutoFuelFuelCutChannel);
@@ -2089,7 +2180,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
             AutoFuelLiveReadout = AutoFuelSourceModeIndex == 1
                 ? $"O2 基準: {AutoFuelO2TargetRef:F3} | 實測 O2: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
-                : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
+                : AutoFuelWidebandUnitIndex == 1
+                    ? $"目標 λ: {AutoCalibrator.CurrentTargetAfr:F3} | 實測 λ: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                    : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
 
             if (needGridRefresh)
             {

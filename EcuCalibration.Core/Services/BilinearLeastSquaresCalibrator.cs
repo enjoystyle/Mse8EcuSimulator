@@ -38,6 +38,7 @@ public sealed class SteadyPointRecord : INotifyPropertyChanged
     private bool _isEnabled = true;
     private double? _predictedResidualPct;
     private bool _isInTargetBand;
+    private bool _isDualTableDiffExceeded;
 
     public bool IsEnabled
     {
@@ -62,6 +63,17 @@ public sealed class SteadyPointRecord : INotifyPropertyChanged
         }
     }
 
+    public bool IsDualTableDiffExceeded
+    {
+        get => _isDualTableDiffExceeded;
+        set
+        {
+            if (_isDualTableDiffExceeded == value) return;
+            _isDualTableDiffExceeded = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDualTableDiffExceeded)));
+        }
+    }
+
     public string TargetBandStatusText => _isInTargetBand ? "✔ 已達標" : "● 未達標";
 
     public void UpdateTargetBandStatus(double lowerPct, double upperPct)
@@ -70,12 +82,25 @@ public sealed class SteadyPointRecord : INotifyPropertyChanged
         IsInTargetBand = BilinearLeastSquaresCalibrator.IsWithinTargetBand(checkVal, lowerPct, upperPct);
     }
 
+    public void UpdateDualTableDiffStatus(double lowerPct, double upperPct)
+    {
+        IsDualTableDiffExceeded = DualTableDiffPct.HasValue &&
+                                  !BilinearLeastSquaresCalibrator.IsWithinTargetBand(DualTableDiffPct.Value, lowerPct, upperPct);
+    }
+
     public string Timestamp { get; init; } = string.Empty;
     public double X { get; init; }
     public double Y { get; init; }
+    public double? SecondaryY { get; init; }
     public double MeasuredValue { get; init; }
     public double TargetValue { get; init; }
     public double ErrorPct { get; init; }
+    public double? MapFuelOutput { get; init; }
+    public double? TpsFuelOutput { get; init; }
+    public double? DualTableDiffPct { get; init; }
+    public string DualTableDiffDisplay => DualTableDiffPct.HasValue
+        ? $"{DualTableDiffPct.Value:+0.00;-0.00;0.00}%"
+        : "—";
     public IReadOnlyList<BilinearNeighbor> Neighbors { get; init; } = Array.Empty<BilinearNeighbor>();
 
     public double? PredictedResidualPct
@@ -118,13 +143,29 @@ public sealed class BilinearLeastSquaresCalibrator
     private double _anchorY;
     private double _holdElapsedSec;
     private double _valSum;
+    private double _auxSum;
     private int _valCount;
     private bool _capturedInCurrentHold;
 
     public double[,]? LastSolvedDeltaPct { get; private set; }
     public double[,]? LastAccumulatedWeight { get; private set; }
+    public double[,]? LastProjectedValueMap { get; private set; }
+    public bool[,]? LastSaturatedClampMask { get; private set; }
     public double[,]? InitialMapSnapshot { get; private set; }
     public string SnapshotMapName { get; private set; } = string.Empty;
+
+    public bool IsCellSaturatedClamped(int row, int col) =>
+        LastSaturatedClampMask != null &&
+        row >= 0 && row < LastSaturatedClampMask.GetLength(0) &&
+        col >= 0 && col < LastSaturatedClampMask.GetLength(1) &&
+        LastSaturatedClampMask[row, col];
+
+    public double GetCellAccumulatedWeight(int row, int col) =>
+        LastAccumulatedWeight != null &&
+        row >= 0 && row < LastAccumulatedWeight.GetLength(0) &&
+        col >= 0 && col < LastAccumulatedWeight.GetLength(1)
+            ? LastAccumulatedWeight[row, col]
+            : 0.0;
 
     public void ResetSnapshot()
     {
@@ -132,6 +173,8 @@ public sealed class BilinearLeastSquaresCalibrator
         SnapshotMapName = string.Empty;
         LastSolvedDeltaPct = null;
         LastAccumulatedWeight = null;
+        LastProjectedValueMap = null;
+        LastSaturatedClampMask = null;
     }
 
     public void EnsureSnapshot(string mapName, double[,] currentMap)
@@ -155,6 +198,7 @@ public sealed class BilinearLeastSquaresCalibrator
     {
         _holdElapsedSec = 0;
         _valSum = 0;
+        _auxSum = 0;
         _valCount = 0;
         _capturedInCurrentHold = false;
     }
@@ -261,9 +305,24 @@ public sealed class BilinearLeastSquaresCalibrator
         double holdSec,
         double dtSec,
         out double avgMeasured,
+        out double progressSec) =>
+        TickSteadyMonitor(x, y, measuredVal, 0.0, xTol, yTol, holdSec, dtSec, out avgMeasured, out _, out progressSec);
+
+    public bool TickSteadyMonitor(
+        double x,
+        double y,
+        double measuredVal,
+        double auxVal,
+        double xTol,
+        double yTol,
+        double holdSec,
+        double dtSec,
+        out double avgMeasured,
+        out double avgAuxVal,
         out double progressSec)
     {
         avgMeasured = measuredVal;
+        avgAuxVal = auxVal;
         if (_valCount == 0 ||
             Math.Abs(x - _anchorX) > Math.Max(1e-6, xTol) ||
             Math.Abs(y - _anchorY) > Math.Max(1e-6, yTol))
@@ -272,14 +331,17 @@ public sealed class BilinearLeastSquaresCalibrator
             _anchorY = y;
             _holdElapsedSec = 0;
             _valSum = 0;
+            _auxSum = 0;
             _valCount = 0;
             _capturedInCurrentHold = false;
         }
 
         _valSum += measuredVal;
+        _auxSum += auxVal;
         _valCount++;
         _holdElapsedSec += dtSec;
         avgMeasured = _valSum / _valCount;
+        avgAuxVal = _auxSum / _valCount;
         progressSec = _holdElapsedSec;
 
         if (!_capturedInCurrentHold && _holdElapsedSec >= Math.Max(0.3, holdSec))
@@ -386,7 +448,206 @@ public sealed class BilinearLeastSquaresCalibrator
 
         LastSolvedDeltaPct = deltaPct;
         LastAccumulatedWeight = accumWeight;
+        LastProjectedValueMap = null;
+        LastSaturatedClampMask = null;
         return (deltaPct, accumWeight);
+    }
+
+    /// <summary>
+    /// 由實測點投影產生副表預覽（以 (X, SecondaryY) 對主表輸出值進行 Ridge 聯立求解，
+    /// 飽和區橫向平推 Clamp 並標記 SaturatedMask，避免不合理外推放大）。
+    /// </summary>
+    public (double[,] DeltaPct, double[,] AccumWeight, double[,] ProjectedMap, bool[,] SaturatedMask, int UsedPointCount, int ClampedCellCount) ProjectSecondaryTable(
+        double[,] currentTargetMap,
+        double[] axisX,
+        double[] axisY,
+        double lambda,
+        double maxTotalTrimPct,
+        double? baroRefValue,
+        double[,]? mainReferenceMap = null,
+        double[]? mainAxisX = null)
+    {
+        int rows = currentTargetMap.GetLength(0);
+        int cols = currentTargetMap.GetLength(1);
+        var deltaPct = new double[rows, cols];
+        var accumWeight = new double[rows, cols];
+        var projectedMap = (double[,])currentTargetMap.Clone();
+        var saturatedMask = new bool[rows, cols];
+
+        var samples = new List<(SteadyPointRecord Rec, double MainOut, List<BilinearNeighbor> Neighbors)>();
+        foreach (var rec in Records)
+        {
+            if (!rec.IsEnabled) continue;
+            double? mainOut = rec.MapFuelOutput ?? (rec.TargetValue > 0 ? rec.TargetValue : null);
+            if (!mainOut.HasValue || mainOut.Value <= 1e-6) continue;
+
+            double secY = rec.SecondaryY ?? rec.Y;
+            var nb = ComputeBilinearNeighbors(axisX, axisY, rec.X, secY);
+            if (nb.Count == 0) continue;
+            samples.Add((rec, mainOut.Value, nb));
+        }
+
+        if (samples.Count == 0)
+        {
+            LastSolvedDeltaPct = deltaPct;
+            LastAccumulatedWeight = accumWeight;
+            LastProjectedValueMap = null;
+            LastSaturatedClampMask = null;
+            return (deltaPct, accumWeight, projectedMap, saturatedMask, 0, 0);
+        }
+
+        var cellToIdx = new Dictionary<(int Row, int Col), int>();
+        var idxToCell = new List<(int Row, int Col)>();
+        foreach (var s in samples)
+        {
+            foreach (var n in s.Neighbors)
+            {
+                if (n.Row < 0 || n.Row >= rows || n.Col < 0 || n.Col >= cols) continue;
+                accumWeight[n.Row, n.Col] += n.Weight;
+                var key = (n.Row, n.Col);
+                if (!cellToIdx.ContainsKey(key))
+                {
+                    cellToIdx[key] = idxToCell.Count;
+                    idxToCell.Add(key);
+                }
+            }
+        }
+
+        int m = idxToCell.Count;
+        if (m > 0)
+        {
+            double[,] a = new double[m, m];
+            double[] b = new double[m];
+            double reg = Math.Max(1e-6, lambda);
+            for (int i = 0; i < m; i++)
+                a[i, i] = reg;
+
+            foreach (var s in samples)
+            {
+                double basePred = 0.0;
+                foreach (var n in s.Neighbors)
+                {
+                    if (n.Row >= 0 && n.Row < rows && n.Col >= 0 && n.Col < cols)
+                        basePred += n.Weight * currentTargetMap[n.Row, n.Col];
+                }
+                double residual = s.MainOut - basePred;
+
+                foreach (var ni in s.Neighbors)
+                {
+                    if (!cellToIdx.TryGetValue((ni.Row, ni.Col), out int i)) continue;
+                    b[i] += ni.Weight * residual;
+                    foreach (var nj in s.Neighbors)
+                    {
+                        if (!cellToIdx.TryGetValue((nj.Row, nj.Col), out int j)) continue;
+                        a[i, j] += ni.Weight * nj.Weight;
+                    }
+                }
+            }
+
+            double[] dv = SolveLinearSystemGaussian(a, b, m);
+            for (int i = 0; i < m; i++)
+            {
+                var (r, c) = idxToCell[i];
+                projectedMap[r, c] = Math.Round(currentTargetMap[r, c] + dv[i], 4);
+            }
+        }
+
+        // 飽和區平推 (Clamp)：由低開度往高開度掃描，高開度未涵蓋或達氣壓飽和區直接平推，不做向上外推放大
+        bool yAscending = axisY.Length < 2 || axisY[^1] >= axisY[0];
+        int[] rowOrder = yAscending
+            ? Enumerable.Range(0, rows).ToArray()
+            : Enumerable.Range(0, rows).Reverse().ToArray();
+
+        int clampedCount = 0;
+        for (int c = 0; c < cols; c++)
+        {
+            int satOrderIdx = -1;
+            for (int oi = 0; oi < rowOrder.Length; oi++)
+            {
+                if (accumWeight[rowOrder[oi], c] >= 0.05)
+                    satOrderIdx = oi;
+            }
+
+            double? satRefVal = null;
+            if (baroRefValue.HasValue && baroRefValue.Value > 10.0)
+            {
+                var satSamples = samples
+                    .Where(s => s.Rec.Y >= 0.95 * baroRefValue.Value && s.Neighbors.Any(n => n.Col == c && n.Weight >= 0.05))
+                    .ToList();
+                if (satSamples.Count > 0)
+                    satRefVal = satSamples.Average(s => s.MainOut);
+            }
+
+            double plateauVal = 0.0;
+            if (satRefVal.HasValue && satRefVal.Value > 0)
+            {
+                plateauVal = satRefVal.Value;
+            }
+            else if (satOrderIdx >= 0)
+            {
+                plateauVal = projectedMap[rowOrder[satOrderIdx], c];
+            }
+            else if (mainReferenceMap != null && mainAxisX != null && mainAxisX.Length > 0 && c < axisX.Length)
+            {
+                int mainRows = mainReferenceMap.GetLength(0);
+                int mainCols = mainReferenceMap.GetLength(1);
+                if (mainRows > 0 && mainCols > 0)
+                {
+                    int nearestMainCol = 0;
+                    double bestDiff = Math.Abs(axisX[c] - mainAxisX[0]);
+                    for (int mc = 1; mc < Math.Min(mainCols, mainAxisX.Length); mc++)
+                    {
+                        double d = Math.Abs(axisX[c] - mainAxisX[mc]);
+                        if (d < bestDiff) { bestDiff = d; nearestMainCol = mc; }
+                    }
+                    double baroScale = (baroRefValue is >= 0.5 and <= 1.2) ? baroRefValue.Value : 1.0;
+                    plateauVal = mainReferenceMap[mainRows - 1, nearestMainCol] * baroScale;
+                }
+            }
+
+            if (satOrderIdx >= 0 && plateauVal > 0)
+            {
+                for (int oi = satOrderIdx + 1; oi < rowOrder.Length; oi++)
+                {
+                    int r = rowOrder[oi];
+                    bool unmeasured = accumWeight[r, c] < 0.05;
+                    bool overSat = satRefVal.HasValue && projectedMap[r, c] > plateauVal;
+                    if (unmeasured || overSat)
+                    {
+                        projectedMap[r, c] = Math.Round(plateauVal, 4);
+                        saturatedMask[r, c] = true;
+                        clampedCount++;
+                    }
+                }
+            }
+        }
+
+        double clampMax = Math.Max(0.1, Math.Abs(maxTotalTrimPct));
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double baseVal = currentTargetMap[r, c];
+                if (Math.Abs(baseVal) > 1e-9)
+                {
+                    double rawPct = ((projectedMap[r, c] - baseVal) / baseVal) * 100.0;
+                    double clampedPct = Math.Clamp(rawPct, -clampMax, clampMax);
+                    deltaPct[r, c] = clampedPct;
+                    if (Math.Abs(rawPct - clampedPct) > 1e-6)
+                        projectedMap[r, c] = Math.Round(baseVal * (1.0 + clampedPct / 100.0), 4);
+                }
+                else
+                {
+                    deltaPct[r, c] = 0.0;
+                }
+            }
+        }
+
+        LastSolvedDeltaPct = deltaPct;
+        LastAccumulatedWeight = accumWeight;
+        LastProjectedValueMap = projectedMap;
+        LastSaturatedClampMask = saturatedMask;
+        return (deltaPct, accumWeight, projectedMap, saturatedMask, samples.Count, clampedCount);
     }
 
     /// <summary>

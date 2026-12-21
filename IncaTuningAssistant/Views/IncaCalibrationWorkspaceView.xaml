@@ -9,6 +9,7 @@
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <local:CellDirtyToBrushConverter x:Key="CellDirtyToBrush"/>
         <local:AutoFuelCellBrushConverter x:Key="AutoFuelCellBrush"/>
+        <local:SteadyPreviewCellBrushConverter x:Key="SteadyPreviewCellBrush"/>
     </UserControl.Resources>
 
     <UserControl.InputBindings>
@@ -477,15 +478,22 @@
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="誤差類型:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="115" FontSize="11" Padding="4,1" Margin="0,0,6,0">
-                                        <ComboBoxItem Content="外部寬域 AFR"/>
+                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="118" FontSize="11" Padding="4,1" Margin="0,0,6,0">
+                                        <ComboBoxItem Content="外部寬域感測器"/>
                                         <ComboBoxItem Content="內部 O2 閉迴路"/>
                                     </ComboBox>
                                     <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
                                     <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelErrorSourceChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelErrorSourceChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="140" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
                                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelAfrMode, Converter={StaticResource BoolToVis}}">
-                                        <TextBlock Text="Stoich:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                        <TextBox Text="{Binding AutoFuelStoichAfr}" Width="46" FontFamily="Consolas" Padding="3,1"/>
+                                        <TextBlock Text="單位:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox SelectedIndex="{Binding AutoFuelWidebandUnitIndex}" Width="72" FontSize="11" Padding="3,1" Margin="0,0,6,0">
+                                            <ComboBoxItem Content="AFR"/>
+                                            <ComboBoxItem Content="Lambda"/>
+                                        </ComboBox>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelStoichVisible, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="Stoich:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                            <TextBox Text="{Binding AutoFuelStoichAfr}" Width="46" FontFamily="Consolas" Padding="3,1"/>
+                                        </StackPanel>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelO2Mode, Converter={StaticResource BoolToVis}}">
                                         <ComboBox SelectedIndex="{Binding AutoFuelO2CalcModeIndex}" Width="88" FontSize="11" Padding="3,1" Margin="0,0,4,0">
@@ -750,12 +758,21 @@
 
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,3">
                                     <TextBlock Text="誤差類型:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox SelectedIndex="{Binding SteadyErrorSourceModeIndex}" Width="118" FontSize="11" Padding="3,1" Margin="0,0,6,0">
+                                    <ComboBox SelectedIndex="{Binding SteadyErrorSourceModeIndex}" Width="156" FontSize="11" Padding="3,1" Margin="0,0,6,0">
                                         <ComboBoxItem Content="外部寬域感測器"/>
                                         <ComboBoxItem Content="內部 O2 閉迴路"/>
+                                        <ComboBoxItem Content="目標變數對齊（副表對齊主表）"/>
                                     </ComboBox>
-                                    <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyErrorChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyErrorChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="125" FontFamily="Consolas" Padding="2,1" Margin="0,0,6,0"/>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadySingleSourceChannelVisible, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyErrorChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyErrorChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="125" FontFamily="Consolas" Padding="2,1" Margin="0,0,6,0"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadyVarAlignMode, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="目標基準:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyTargetRefChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyTargetRefChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="105" FontFamily="Consolas" Padding="2,1" Margin="0,0,4,0"/>
+                                        <TextBlock Text="目前計算:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyCurrentCalcChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyCurrentCalcChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="105" FontFamily="Consolas" Padding="2,1" Margin="0,0,6,0"/>
+                                    </StackPanel>
 
                                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadyAfrMode, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="單位:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
@@ -824,6 +841,22 @@
                                         <TextBlock Text="總修上限%:" Width="64" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding SteadyMaxTotalTrimPct}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
+                                    <DockPanel Margin="0,1,4,1">
+                                        <TextBlock Text="副Y軸參考:" Width="60" VerticalAlignment="Center" ToolTip="選填：副表 Y 軸參考變數（如節氣門開度）"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadySecondaryYChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadySecondaryYChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="負壓油量輸出:" Width="76" VerticalAlignment="Center" ToolTip="選填：主表（負壓）基礎油量輸出變數"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyMapFuelOutputChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyMapFuelOutputChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="開度油量輸出:" Width="76" VerticalAlignment="Center" ToolTip="選填：副表（開度）基礎油量輸出變數"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyTpsFuelOutputChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyTpsFuelOutputChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
+                                        <TextBlock Text="大氣壓參考:" Width="66" VerticalAlignment="Center" ToolTip="選填：大氣壓參考變數（用於飽和區平推判定）"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyBaroRefChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyBaroRefChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
                                 </UniformGrid>
 
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,0">
@@ -851,6 +884,7 @@
                             <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedSteadyRecordCommand}" Padding="6,4" Margin="0,0,4,2" Background="#FEE2E2"/>
                             <Button Content="↺ 清空清單" Command="{Binding ClearSteadyRecordsCommand}" Padding="6,4" Margin="0,0,4,2"/>
                             <Button Content="🧮 聯立計算並預覽" Command="{Binding SolveSteadyLeastSquaresCommand}" Padding="7,4" Margin="0,0,4,2" Background="#E0F2FE" FontWeight="Bold"/>
+                            <Button Content="📐 由實測點投影產生副表預覽" Command="{Binding ProjectSecondaryTablePreviewCommand}" Padding="7,4" Margin="0,0,4,2" Background="#F3E8FF" FontWeight="Bold"/>
                             <Button Content="✔ 套用建議至 MAP" Command="{Binding ApplySteadyDeltaToMapCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="Bold"/>
                             <Button Content="✔ 寫入選取單點" Command="{Binding ApplySelectedSteadyPointCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,4" Margin="0,0,4,2"/>
                             <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
@@ -889,6 +923,19 @@
                                 <DataGridTextColumn Header="Y軸" Binding="{Binding Y}" IsReadOnly="True" Width="58"/>
                                 <DataGridTextColumn Header="誤差%" Binding="{Binding ErrorPct, StringFormat=+0.00;-0.00;0.00}" IsReadOnly="True" Width="62"/>
                                 <DataGridTextColumn Header="預估殘差%" Binding="{Binding PredictedResidualDisplay}" IsReadOnly="True" Width="72"/>
+                                <DataGridTextColumn Header="雙表差異%" Binding="{Binding DualTableDiffDisplay}" IsReadOnly="True" Width="72">
+                                    <DataGridTextColumn.CellStyle>
+                                        <Style TargetType="DataGridCell">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsDualTableDiffExceeded}" Value="True">
+                                                    <Setter Property="Background" Value="#FEE2E2"/>
+                                                    <Setter Property="Foreground" Value="#B91C1C"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </DataGridTextColumn.CellStyle>
+                                </DataGridTextColumn>
                                 <DataGridTextColumn Header="主要鄰格權重" Binding="{Binding NeighborsSummary}" IsReadOnly="True" Width="*"/>
                             </DataGrid.Columns>
                         </DataGrid>
@@ -901,6 +948,12 @@
                                 <ComboBoxItem Content="累積權重"/>
                                 <ComboBoxItem Content="套用後預估數值"/>
                             </ComboBox>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                <Border Background="#DBEAFE" BorderBrush="#93C5FD" BorderThickness="1" Width="12" Height="12" Margin="0,0,3,0"/>
+                                <TextBlock Text="實測求解區" FontSize="11" Foreground="#1E40AF" Margin="0,0,10,0"/>
+                                <Border Background="#E9D5FF" BorderBrush="#C084FC" BorderThickness="1" Width="12" Height="12" Margin="0,0,3,0"/>
+                                <TextBlock Text="飽和平推 (Clamp)" FontSize="11" Foreground="#6B21A8"/>
+                            </StackPanel>
                         </DockPanel>
 
                         <!-- 5. 下方 2D MAP 預覽區 -->
@@ -920,7 +973,24 @@
                                   VirtualizingPanel.VirtualizationMode="Recycling"
                                   ColumnWidth="{Binding MapGridColumnWidth}"
                                   FontFamily="Consolas"
-                                  FontSize="{Binding MapGridFontSize}"/>
+                                  FontSize="{Binding MapGridFontSize}">
+                            <DataGrid.CellStyle>
+                                <Style TargetType="DataGridCell">
+                                    <Setter Property="Foreground" Value="#0F172A"/>
+                                    <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                                    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                                    <Setter Property="Background">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource SteadyPreviewCellBrush}">
+                                                <Binding RelativeSource="{RelativeSource Self}"/>
+                                                <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                <Binding Path="DataContext.SteadyPreviewVisualVersion" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </DataGrid.CellStyle>
+                        </DataGrid>
                     </Grid>
                 </TabItem>
             </TabControl>

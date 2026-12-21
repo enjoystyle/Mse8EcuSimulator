@@ -3276,13 +3276,25 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
             return;
         }
 
-        foreach (var item in _calElementCache.Values)
-            SafeReleaseCom(item);
+        var toRelease = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+        foreach (object? item in _calElementCache.Values)
+        {
+            if (item != null)
+                toRelease.Add(item);
+        }
         _calElementCache.Clear();
 
-        ReleaseMeasureDataItemCache();
-        foreach (var item in _measElementCache.Values)
-            SafeReleaseCom(item);
+        try { ReleaseMeasureDataItemCache(); }
+        catch (InvalidComObjectException) { }
+        catch (COMException) { }
+        catch { }
+
+        foreach (object? item in _measElementCache.Values)
+        {
+            if (item != null)
+                toRelease.Add(item);
+        }
         _measElementCache.Clear();
 
         _activeMeasureLabels.Clear();
@@ -3291,13 +3303,25 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         _lastActiveLabelsRefreshUtc = DateTime.MinValue;
         _cleanNameToIncaFullName.Clear();
 
-        SafeReleaseCom(_expEnvironment);
-        SafeReleaseCom(_experiment);
-        SafeReleaseCom(_inca);
-
+        object? expEnvObj = (object?)_expEnvironment;
+        object? expObj = (object?)_experiment;
+        object? incaObj = (object?)_inca;
         _expEnvironment = null;
         _experiment = null;
         _inca = null;
+
+        if (expEnvObj != null) toRelease.Add(expEnvObj);
+        if (expObj != null) toRelease.Add(expObj);
+        if (incaObj != null) toRelease.Add(incaObj);
+
+        foreach (object comObj in toRelease)
+        {
+            try { SafeReleaseCom(comObj); }
+            catch (InvalidComObjectException) { }
+            catch (COMException) { }
+            catch { }
+        }
+
         _boundExperimentName = string.Empty;
         _consecutiveValidateFails = 0;
         _consecutiveAliveFails = 0;

@@ -49,6 +49,7 @@ public sealed class WorkspaceLayoutProfile
     public double MaxStepPct { get; set; } = 5.0;
 
     public int AutoFuelSourceModeIndex { get; set; } = 0;
+    public int AutoFuelWidebandUnitIndex { get; set; } = 0;
     public string AutoFuelErrorSourceChannel { get; set; } = "AFR_NTK_415";
     public int AutoFuelO2CalcModeIndex { get; set; } = 0;
     public double AutoFuelO2TargetRef { get; set; } = 1.000;
@@ -113,4 +114,10 @@ public sealed class WorkspaceLayoutProfile
     public double SteadyMaxTotalTrimPct { get; set; } = 25.0;
     public double SteadyTargetMinPct { get; set; } = -1.5;
     public double SteadyTargetMaxPct { get; set; } = 1.5;
+    public string SteadyTargetRefChannel { get; set; } = string.Empty;
+    public string SteadyCurrentCalcChannel { get; set; } = string.Empty;
+    public string SteadySecondaryYChannel { get; set; } = string.Empty;
+    public string SteadyMapFuelOutputChannel { get; set; } = string.Empty;
+    public string SteadyTpsFuelOutputChannel { get; set; } = string.Empty;
+    public string SteadyBaroRefChannel { get; set; } = string.Empty;
 }

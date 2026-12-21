@@ -9,6 +9,11 @@ public static class EcuVariableChineseDictionary
 {
     private static readonly string CustomDictPath =
         Path.Combine(AppContext.BaseDirectory, "a2l_zh_dict.json");
+    public const string AutoActiveMode = "__AUTO__";
+    private static readonly string DictionariesDir =
+        Path.Combine(AppContext.BaseDirectory, "Dictionaries");
+    private static readonly string ActiveDictConfigPath =
+        Path.Combine(DictionariesDir, "_active_dict.json");
 
     // 1. 精準全名對照表 (可持續擴充)
     private static readonly Dictionary<string, string> ExactMap = new(StringComparer.OrdinalIgnoreCase)
@@ -221,8 +226,22 @@ public static class EcuVariableChineseDictionary
 
     private static readonly Dictionary<string, string> _bulkA2lMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _userOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Dictionary<string, string>> _multiDicts = new(StringComparer.OrdinalIgnoreCase);
+    private static string _activeMode = AutoActiveMode;
+    private static string _currentProjectContext = string.Empty;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _projectDynamicMap = new(StringComparer.OrdinalIgnoreCase);
     private static bool _loaded;
+
+    public static void SetCurrentProjectContext(string? a2lOrProjectName)
+        => _currentProjectContext = (a2lOrProjectName ?? string.Empty).Trim();
+
+    public static string GetCurrentProjectContext() => _currentProjectContext;
+
+    public static string GetActiveDictionaryMode()
+    {
+        EnsureLoaded();
+        return _activeMode;
+    }
 
     /// <summary>
     /// 切換 Experiment / ECU 版本時清空上一個專案的動態說明字典，
@@ -262,38 +281,287 @@ public static class EcuVariableChineseDictionary
         var imported = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(jsonPath));
         if (imported == null) return 0;
 
+        string targetName = _activeMode != AutoActiveMode && _multiDicts.ContainsKey(_activeMode)
+            ? _activeMode
+            : (!string.IsNullOrWhiteSpace(_currentProjectContext) ? SanitizeDictName(_currentProjectContext) : "Default_Imported");
+
+        if (!_multiDicts.TryGetValue(targetName, out var targetDict))
+        {
+            targetDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _multiDicts[targetName] = targetDict;
+        }
+
         int count = 0;
         foreach (var kv in imported)
         {
             if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
             {
-                _userOverrides[kv.Key.Trim()] = kv.Value.Trim();
+                string k = kv.Key.Trim();
+                string v = kv.Value.Trim();
+                targetDict[k] = v;
+                _userOverrides[k] = v;
                 count++;
             }
         }
-        SaveDictionaryFile(_userOverrides);
+        ReplaceDictionaryAndSave(targetName, targetDict);
         return count;
+    }
+
+    private static string SanitizeDictName(string raw)
+    {
+        string s = (raw ?? string.Empty).Trim();
+        foreach (char c in Path.GetInvalidFileNameChars())
+            s = s.Replace(c, '_');
+        return s.Trim();
     }
 
     private static void EnsureLoaded()
     {
         if (_loaded) return;
         _loaded = true;
-        if (!File.Exists(CustomDictPath)) return;
 
         try
         {
-            var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(CustomDictPath));
-            if (dict != null)
-                _userOverrides = new Dictionary<string, string>(dict, StringComparer.OrdinalIgnoreCase);
+            Directory.CreateDirectory(DictionariesDir);
+            var existingFiles = Directory.GetFiles(DictionariesDir, "*.json")
+                .Where(f => !string.Equals(Path.GetFileName(f), "_active_dict.json", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (existingFiles.Count == 0 && File.Exists(CustomDictPath))
+            {
+                string importedDest = Path.Combine(DictionariesDir, "Default_Imported.json");
+                File.Copy(CustomDictPath, importedDest, overwrite: false);
+                existingFiles.Add(importedDest);
+            }
+
+            _multiDicts.Clear();
+            foreach (string file in existingFiles)
+            {
+                try
+                {
+                    string dictName = Path.GetFileNameWithoutExtension(file);
+                    var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file));
+                    _multiDicts[dictName] = dict != null
+                        ? new Dictionary<string, string>(dict, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                }
+                catch { }
+            }
+
+            if (File.Exists(ActiveDictConfigPath))
+            {
+                try
+                {
+                    string rawCfg = File.ReadAllText(ActiveDictConfigPath).Trim();
+                    if (rawCfg.StartsWith('{'))
+                    {
+                        using var doc = JsonDocument.Parse(rawCfg);
+                        if (doc.RootElement.TryGetProperty("ActiveDictionary", out var prop))
+                        {
+                            string? val = prop.GetString();
+                            if (!string.IsNullOrWhiteSpace(val))
+                                _activeMode = val.Trim();
+                        }
+                    }
+                    else
+                    {
+                        string? val = JsonSerializer.Deserialize<string>(rawCfg);
+                        if (!string.IsNullOrWhiteSpace(val))
+                            _activeMode = val.Trim();
+                    }
+                }
+                catch { _activeMode = AutoActiveMode; }
+            }
         }
         catch { }
+
+        if (File.Exists(CustomDictPath))
+        {
+            try
+            {
+                var dict = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(CustomDictPath));
+                if (dict != null)
+                    _userOverrides = new Dictionary<string, string>(dict, StringComparer.OrdinalIgnoreCase);
+            }
+            catch { }
+        }
+    }
+
+    public static List<string> GetAvailableDictionaryNames()
+    {
+        EnsureLoaded();
+        return _multiDicts.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static void SetActiveDictionary(string name)
+    {
+        EnsureLoaded();
+        string clean = string.IsNullOrWhiteSpace(name) ? AutoActiveMode : name.Trim();
+        _activeMode = clean;
+        try
+        {
+            Directory.CreateDirectory(DictionariesDir);
+            string json = JsonSerializer.Serialize(new { ActiveDictionary = _activeMode }, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(ActiveDictConfigPath, json);
+        }
+        catch { }
+    }
+
+    public static bool CreateDictionary(string name)
+    {
+        EnsureLoaded();
+        string safe = SanitizeDictName(name);
+        if (string.IsNullOrWhiteSpace(safe) ||
+            string.Equals(safe, "_active_dict", StringComparison.OrdinalIgnoreCase) ||
+            _multiDicts.ContainsKey(safe))
+            return false;
+
+        var empty = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        _multiDicts[safe] = empty;
+        ReplaceDictionaryAndSave(safe, empty);
+        return true;
+    }
+
+    public static bool RenameDictionary(string oldName, string newName)
+    {
+        EnsureLoaded();
+        string safeOld = SanitizeDictName(oldName);
+        string safeNew = SanitizeDictName(newName);
+        if (string.IsNullOrWhiteSpace(safeOld) || string.IsNullOrWhiteSpace(safeNew) ||
+            string.Equals(safeOld, safeNew, StringComparison.OrdinalIgnoreCase) ||
+            !_multiDicts.TryGetValue(safeOld, out var dict) ||
+            _multiDicts.ContainsKey(safeNew))
+            return false;
+
+        string oldPath = Path.Combine(DictionariesDir, $"{safeOld}.json");
+        string newPath = Path.Combine(DictionariesDir, $"{safeNew}.json");
+        try
+        {
+            if (File.Exists(oldPath))
+                File.Move(oldPath, newPath);
+            else
+                File.WriteAllText(newPath, JsonSerializer.Serialize(dict, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { return false; }
+
+        _multiDicts.Remove(safeOld);
+        _multiDicts[safeNew] = dict;
+        if (string.Equals(_activeMode, safeOld, StringComparison.OrdinalIgnoreCase))
+            SetActiveDictionary(safeNew);
+        return true;
+    }
+
+    public static bool DeleteDictionary(string name)
+    {
+        EnsureLoaded();
+        string safe = SanitizeDictName(name);
+        if (!_multiDicts.Remove(safe))
+            return false;
+
+        try
+        {
+            string path = Path.Combine(DictionariesDir, $"{safe}.json");
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch { }
+
+        if (string.Equals(_activeMode, safe, StringComparison.OrdinalIgnoreCase))
+            SetActiveDictionary(AutoActiveMode);
+        return true;
+    }
+
+    public static Dictionary<string, string> GetDictionarySnapshot(string name)
+    {
+        EnsureLoaded();
+        string safe = SanitizeDictName(name);
+        return _multiDicts.TryGetValue(safe, out var dict)
+            ? new Dictionary<string, string>(dict, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static void ReplaceDictionaryAndSave(string name, Dictionary<string, string> entries)
+    {
+        EnsureLoaded();
+        string safe = SanitizeDictName(name);
+        if (string.IsNullOrWhiteSpace(safe)) return;
+
+        var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in entries)
+        {
+            if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                normalized[kv.Key.Trim()] = kv.Value.Trim();
+        }
+        _multiDicts[safe] = normalized;
+
+        try
+        {
+            Directory.CreateDirectory(DictionariesDir);
+            string path = Path.Combine(DictionariesDir, $"{safe}.json");
+            string json = JsonSerializer.Serialize(normalized, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(path, json);
+        }
+        catch { }
+    }
+
+    private static string? TryLookupMultiDictionary(string cleanName)
+    {
+        if (!string.Equals(_activeMode, AutoActiveMode, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_multiDicts.TryGetValue(_activeMode, out var targetDict) &&
+                targetDict.TryGetValue(cleanName, out string? singleZh) &&
+                !string.IsNullOrWhiteSpace(singleZh))
+                return singleZh;
+        }
+        else
+        {
+            IEnumerable<string> orderedNames;
+            if (!string.IsNullOrWhiteSpace(_currentProjectContext))
+            {
+                orderedNames = _multiDicts.Keys
+                    .OrderByDescending(dictName =>
+                    {
+                        if (_currentProjectContext.Contains(dictName, StringComparison.OrdinalIgnoreCase) ||
+                            dictName.Contains(_currentProjectContext, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Math.Min(_currentProjectContext.Length, dictName.Length);
+                        }
+                        return 0;
+                    })
+                    .ThenBy(dictName => dictName, StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                orderedNames = _multiDicts.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase);
+            }
+
+            foreach (string dictName in orderedNames)
+            {
+                if (_multiDicts.TryGetValue(dictName, out var dict) &&
+                    dict.TryGetValue(cleanName, out string? zh) &&
+                    !string.IsNullOrWhiteSpace(zh))
+                    return zh;
+            }
+        }
+
+        if (_userOverrides.TryGetValue(cleanName, out string? legacyZh) && !string.IsNullOrWhiteSpace(legacyZh))
+            return legacyZh;
+        return null;
     }
 
     public static void SaveUserOverride(string varName, string zhDesc)
     {
         EnsureLoaded();
-        _userOverrides[varName.Trim()] = zhDesc.Trim();
+        string k = varName.Trim();
+        string v = zhDesc.Trim();
+        _userOverrides[k] = v;
+        if (!string.Equals(_activeMode, AutoActiveMode, StringComparison.OrdinalIgnoreCase) &&
+            _multiDicts.TryGetValue(_activeMode, out var activeDict))
+        {
+            activeDict[k] = v;
+            ReplaceDictionaryAndSave(_activeMode, activeDict);
+            return;
+        }
         SaveDictionaryFile(_userOverrides);
     }
 
@@ -315,9 +583,10 @@ public static class EcuVariableChineseDictionary
         EnsureLoaded();
         string cleanName = varName.Trim();
 
-        // 1. 優先使用使用者在 a2l_zh_dict.json 手動自訂的高優先級覆寫
-        if (_userOverrides.TryGetValue(cleanName, out string? userZh) && !string.IsNullOrWhiteSpace(userZh))
-            return userZh;
+        // 1. 優先使用使用者自訂中文字典 (Dictionaries\*.json / 舊版 a2l_zh_dict.json)
+        string? customZh = TryLookupMultiDictionary(cleanName);
+        if (!string.IsNullOrWhiteSpace(customZh))
+            return customZh;
 
         // 2. 次優先：目前連線 Experiment 版本專屬的動態字典快取 (DictCache_*.json)
         if (_projectDynamicMap.TryGetValue(cleanName, out string? dynZh) && !string.IsNullOrWhiteSpace(dynZh))

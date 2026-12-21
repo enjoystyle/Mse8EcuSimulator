@@ -244,6 +244,204 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     }
 
     [RelayCommand]
+    private void RecordCurrentSteadyPoint()
+    {
+        double? TryReadLive(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var ch = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+            return ch?.CurrentValue;
+        }
+
+        var rec = BuildSteadyPointFromLive(TryReadLive, out string errMsg);
+        if (rec == null)
+        {
+            SteadyStatusBanner = errMsg;
+            return;
+        }
+
+        SteadyCalibrator.Records.Insert(0, rec);
+        SelectedSteadyRecord = rec;
+        SteadyStatusBanner = $"📌 已記錄定速點 [X={rec.X:G5}, Y={rec.Y:G5}] 誤差 {rec.ErrorPct:+0.00;-0.00;0.00}%（共 {SteadyCalibrator.Records.Count} 筆）";
+    }
+
+    private void ProcessSteadyCalibratorTick(Func<string?, double?> tryReadChannel)
+    {
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
+        double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
+        double measured = tryReadChannel(SteadyErrorChannel)
+            ?? (SteadyErrorSourceModeIndex == 0
+                ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
+                : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0));
+
+        double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
+        double errPct = ComputeSteadyErrorPct(measured, targetVal);
+        string bandTag = BilinearLeastSquaresCalibrator.IsWithinTargetBand(errPct, SteadyTargetMinPct, SteadyTargetMaxPct) ? " [已達標]" : string.Empty;
+        SteadyLiveReadout = $"X={x:G5} | Y={y:G5} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
+
+        if (!IsAutoSteadyDetecting)
+            return;
+
+        double? fc = tryReadChannel(SteadyFuelCutChannel);
+        if (fc.HasValue && fc.Value != 0.0)
+        {
+            SteadyCalibrator.ResetSteadyBuffer();
+            SteadyStatusBanner = "⏸ 斷油中，暫停定速穩態偵測";
+            return;
+        }
+
+        double? temp = tryReadChannel(SteadyTempChannel);
+        if (temp.HasValue && temp.Value < SteadyMinTempC)
+        {
+            SteadyCalibrator.ResetSteadyBuffer();
+            SteadyStatusBanner = $"⏸ 水溫 {temp.Value:F1}°C < {SteadyMinTempC:F0}°C，暫停定速穩態偵測";
+            return;
+        }
+
+        if (SteadyErrorSourceModeIndex == 0)
+        {
+            bool ready = SteadyWidebandUnitIndex == 0
+                ? (measured >= 8.5 && measured <= 22.0)
+                : (measured >= 0.4 && measured <= 2.0);
+            if (!ready)
+            {
+                SteadyCalibrator.ResetSteadyBuffer();
+                SteadyStatusBanner = SteadyWidebandUnitIndex == 0 ? "⏸ 等待外部 AFR 數值就緒..." : "⏸ 等待外部 Lambda 數值就緒...";
+                return;
+            }
+        }
+
+        if (SteadyCalibrator.TickSteadyMonitor(x, y, measured, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2, out double avgMeasured, out double progSec))
+        {
+            var rec = BuildSteadyPointFromLive(tryReadChannel, out string errMsg, overrideMeasured: avgMeasured);
+            if (rec == null)
+            {
+                SteadyStatusBanner = errMsg;
+                return;
+            }
+
+            SteadyCalibrator.Records.Insert(0, rec);
+            SelectedSteadyRecord = rec;
+            if (SteadyModeIndex == 1)
+                ApplySingleSteadyPointToMap(rec, "單點穩態權重自動寫入");
+            else
+                SteadyStatusBanner = $"🟢 自動記錄定速點 [X={rec.X:G5}, Y={rec.Y:G5}] 誤差 {rec.ErrorPct:+0.00;-0.00;0.00}%（共 {SteadyCalibrator.Records.Count} 筆）";
+        }
+        else if (progSec > 0)
+        {
+            SteadyStatusBanner = $"🟡 定速穩態積分中 ({progSec:F1}/{SteadyHoldSec:F1}s) | X={x:G5}, Y={y:G5} | 誤差={errPct:+0.00;-0.00;0.00}%";
+        }
+    }
+
+    private double ComputeSteadyTargetValue(double x, double y, CalibrationParameter? fuelMeta, Func<string?, double?> tryReadChannel)
+    {
+        if (SteadyErrorSourceModeIndex == 1)
+            return SteadyO2TargetRef;
+
+        double targetLam = 1.0;
+        if (SteadyTargetLambdaModeIndex == 0)
+        {
+            double? liveLam = tryReadChannel(SteadyTargetLambdaSignal);
+            if (liveLam.HasValue && liveLam.Value > 0.3 && liveLam.Value < 3.0)
+                targetLam = liveLam.Value;
+        }
+        else
+        {
+            var lamMeta = _target.GetParameterMetadata(SteadyTargetLambdaMap.Trim());
+            if (lamMeta != null)
+                targetLam = lamMeta.Lookup2D(x, y);
+        }
+        return SteadyWidebandUnitIndex == 0 ? targetLam * SteadyStoichAfr : targetLam;
+    }
+
+    private double ComputeSteadyErrorPct(double measuredVal, double targetVal)
+    {
+        if (SteadyErrorSourceModeIndex == 1)
+        {
+            return SteadyO2CalcModeIndex == 1
+                ? measuredVal - targetVal
+                : ((measuredVal / Math.Max(0.001, targetVal)) - 1.0) * 100.0;
+        }
+        double minRef = SteadyWidebandUnitIndex == 0 ? 9.0 : 0.3;
+        return ((measuredVal / Math.Max(minRef, targetVal)) - 1.0) * 100.0;
+    }
+
+    private SteadyPointRecord? BuildSteadyPointFromLive(
+        Func<string?, double?> tryReadChannel,
+        out string errMsg,
+        double? overrideMeasured = null)
+    {
+        errMsg = string.Empty;
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            errMsg = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            return null;
+        }
+
+        double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
+        double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
+        double measured = overrideMeasured ?? (tryReadChannel(SteadyErrorChannel)
+            ?? (SteadyErrorSourceModeIndex == 0
+                ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
+                : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0)));
+
+        double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
+        double errPct = ComputeSteadyErrorPct(measured, targetVal);
+        var neighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(meta.AxisX, meta.AxisY, x, y);
+
+        var rec = new SteadyPointRecord
+        {
+            Timestamp = DateTime.Now.ToString("HH:mm:ss"),
+            X = Math.Round(x, 2),
+            Y = Math.Round(y, 2),
+            MeasuredValue = Math.Round(measured, 3),
+            TargetValue = Math.Round(targetVal, 3),
+            ErrorPct = Math.Round(errPct, 2),
+            Neighbors = neighbors
+        };
+        rec.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+        return rec;
+    }
+
+    [RelayCommand]
+    private void OpenChineseDictEditor()
+    {
+        var dlg = new Views.ChineseDictEditorDialog
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        if (dlg.ShowDialog() != true)
+            return;
+
+        foreach (var p in _calibration.Document.Parameters.Values)
+            p.LongName = EcuVariableChineseDictionary.ResolveChineseDescription(p.Name, p.LongName);
+
+        _allA2lMeasurements = _allA2lMeasurements
+            .Select(m => m with { Description = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description) })
+            .ToList();
+        FilterA2lMeasurements(NewIncaChannelName);
+
+        foreach (var ch in DaqChannels)
+            ch.Description = EcuVariableChineseDictionary.ResolveChineseDescription(ch.Name, ch.Description);
+
+        foreach (var opt in KpiChannelOptions)
+        {
+            if (opt.Name != KpiSlotViewModel.NoneChannelId)
+                opt.Description = EcuVariableChineseDictionary.ResolveChineseDescription(opt.Name, opt.Description);
+        }
+
+        RefreshParameterIndex();
+        ApplyWatchFilter();
+        RefreshKpiSlots();
+        if (!string.IsNullOrEmpty(SelectedParameterName))
+            LoadSelectedParameterToEditor(SelectedParameterName);
+
+        StatusMessage = "✅ 已更新中文字典並即時套用至參數與量測清單。";
+    }
+
+    [RelayCommand]
     private void ExportParameterDictionaryCsv()
     {
         var rows = new List<(string Kind, string Name, string Device, string Original, string Translated)>();
@@ -537,6 +735,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             });
             string expName = _incaTarget.ExperimentName;
             string cacheProjKey = !string.IsNullOrWhiteSpace(projName) ? projName : expName;
+            EcuVariableChineseDictionary.SetCurrentProjectContext(cacheProjKey);
             string deviceSig = string.Join("+", _incaTarget.DeviceNames
                 .Where(d => !string.IsNullOrWhiteSpace(d))
                 .Select(d => d.Trim())
@@ -880,7 +1079,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (!string.IsNullOrEmpty(SelectedParameterName))
                 LoadSelectedParameterToEditor(SelectedParameterName);
 
+            RefreshCurrentKrkteReadout();
+            RefreshO2TempThresholdReadout();
             RebuildAutoFuelMapView();
+            RebuildSteadyMapPreviewView();
 
             var pageDetails = await _incaTarget.RunOnStaAsync(() =>
             {
@@ -1087,6 +1289,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     private void ResetUiToOfflineState(string statusMessage, bool showClosedBadge)
     {
+        EcuVariableChineseDictionary.SetCurrentProjectContext(null);
         _incaHeartbeatTimer.Stop();
         _incaPollTimer.Stop();
         _incaTarget.IsMonitoring = false;
@@ -1669,20 +1872,59 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     if (ch.IsSelected)
                         activePollNames.Add(ch.Name);
                 }
-                if (IsAutoFuelCalRunning || IsKrkteSampling)
+                if (IsAutoFuelCalRunning)
                 {
-                    activePollNames.Add("nmot_w");
-                    activePollNames.Add("rl_w");
-                    activePollNames.Add("wdkba_w");
-                    activePollNames.Add("fr_w");
-                    activePollNames.Add("b_lr");
-                    activePollNames.Add("B_sa");
-                    activePollNames.Add("EngDa_tEng");
+                    foreach (string? chName in new[]
+                    {
+                        AutoFuelRpmChannel,
+                        AutoFuelLoadChannel,
+                        AutoFuelErrorSourceChannel,
+                        AutoFuelAfrChannelName,
+                        AutoFuelTargetLambdaModeIndex == 0 ? AutoFuelTargetLambdaSignalName : null,
+                        AutoFuelFuelCutChannel,
+                        AutoFuelTempChannel
+                    })
+                    {
+                        if (!string.IsNullOrWhiteSpace(chName))
+                            activePollNames.Add(chName.Trim());
+                    }
+                }
+                if (IsKrkteSampling)
+                {
+                    foreach (string? chName in new[]
+                    {
+                        KrkteRpmChannel,
+                        KrkteLoadChannel,
+                        KrkteO2TrimChannel,
+                        KrkteClosedLoopFlagChannel,
+                        AutoFuelErrorSourceChannel,
+                        AutoFuelAfrChannelName,
+                        AutoFuelFuelCutChannel,
+                        AutoFuelTempChannel
+                    })
+                    {
+                        if (!string.IsNullOrWhiteSpace(chName))
+                            activePollNames.Add(chName.Trim());
+                    }
+                }
+                if (IsAutoSteadyDetecting || SelectedWorkspaceTabIndex == 4)
+                {
+                    foreach (string? chName in new[]
+                    {
+                        SteadyXChannel,
+                        SteadyYChannel,
+                        SteadyErrorChannel,
+                        SteadyTargetLambdaModeIndex == 0 ? SteadyTargetLambdaSignal : null,
+                        SteadyFuelCutChannel,
+                        SteadyTempChannel
+                    })
+                    {
+                        if (!string.IsNullOrWhiteSpace(chName))
+                            activePollNames.Add(chName.Trim());
+                    }
                 }
                 if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
                     activePollNames.Add(ExternalAfrChannelName);
-                if (IsAutoFuelCalRunning && !string.IsNullOrWhiteSpace(AutoFuelAfrChannelName))
-                    activePollNames.Add(AutoFuelAfrChannelName);
             }
 
             pollSignalCount = activePollNames.Count;
@@ -1814,14 +2056,40 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             StatusMessage = $"▶ 監控中 | 有效: {rawSnapshot.Count}/{activePollNames.Count} | 總耗時: {sw.ElapsedMilliseconds} ms{slowInfo}{errHint}";
 
             SyncAutoFuelConfigFromUi();
-            var afrCh = DaqChannels.FirstOrDefault(c =>
-                string.Equals(c.Name, AutoFuelAfrChannelName, StringComparison.OrdinalIgnoreCase));
-            double measAfr = afrCh != null ? afrCh.CurrentValue : (_incaLiveState.lambda_ist * AutoFuelStoichAfr);
+            double? TryReadChannel(string? name)
+            {
+                if (string.IsNullOrWhiteSpace(name)) return null;
+                string key = name.Trim();
+                if (rawSnapshot.TryGetValue(key, out var snapVal))
+                    return snapVal.Val;
+                var ch = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, key, StringComparison.OrdinalIgnoreCase));
+                return ch?.CurrentValue;
+            }
 
-            bool needGridRefresh = AutoCalibrator.Step(_incaLiveState, measAfr, _target, out string? updatedMap, DaqChannels);
+            string afErrChannel = !string.IsNullOrWhiteSpace(AutoFuelErrorSourceChannel)
+                ? AutoFuelErrorSourceChannel
+                : AutoFuelAfrChannelName;
+            double afSrcVal = TryReadChannel(afErrChannel) ?? (AutoFuelSourceModeIndex == 0 ? (_incaLiveState.lambda_ist * AutoFuelStoichAfr) : (AutoFuelO2CalcModeIndex == 1 ? 0.0 : 1.0));
+            double afRpm = TryReadChannel(AutoFuelRpmChannel) ?? _incaLiveState.nmot_w;
+            double afLoad = TryReadChannel(AutoFuelLoadChannel) ?? _incaLiveState.rl_w;
+            double? afFuelCutVal = TryReadChannel(AutoFuelFuelCutChannel);
+            bool? afFuelCut = afFuelCutVal.HasValue ? (afFuelCutVal.Value != 0.0) : (bool?)null;
+            double? afTempC = TryReadChannel(AutoFuelTempChannel);
+            bool? afClosedLoop = null;
+            if (AutoFuelSourceModeIndex == 1 && !string.IsNullOrWhiteSpace(KrkteClosedLoopFlagChannel))
+            {
+                double? clv = TryReadChannel(KrkteClosedLoopFlagChannel);
+                if (clv.HasValue) afClosedLoop = clv.Value != 0.0;
+            }
+            double? afLiveTargetLambda = AutoFuelTargetLambdaModeIndex == 0
+                ? TryReadChannel(AutoFuelTargetLambdaSignalName)
+                : null;
+
+            bool needGridRefresh = AutoCalibrator.Step(afRpm, afLoad, afSrcVal, afLiveTargetLambda, afClosedLoop, afFuelCut, afTempC, _target, out string? updatedMap, DaqChannels);
             AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
-            AutoFuelLiveReadout =
-                $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {measAfr:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
+            AutoFuelLiveReadout = AutoFuelSourceModeIndex == 1
+                ? $"O2 基準: {AutoFuelO2TargetRef:F3} | 實測 O2: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
 
             if (needGridRefresh)
             {
@@ -1842,17 +2110,33 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (IsKrkteSampling)
             {
                 KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+                KrkteAdvisor.O2Mode = KrkteO2CalcModeIndex == 1 ? O2CalcMode.Percentage : O2CalcMode.Ratio;
                 KrkteAdvisor.TargetAfr = KrkteTargetAfr;
                 KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
                 KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
 
-                bool hasNewPoint = KrkteAdvisor.Tick(_incaLiveState, CurrentKrkteValue, measAfr, 0.2);
+                double kRpm = TryReadChannel(KrkteRpmChannel) ?? afRpm;
+                double kLoad = TryReadChannel(KrkteLoadChannel) ?? afLoad;
+                double kSrcVal = KrkteModeIndex == 0
+                    ? afSrcVal
+                    : (TryReadChannel(KrkteO2TrimChannel) ?? (KrkteO2CalcModeIndex == 1 ? 0.0 : 1.0));
+                double? kClVal = TryReadChannel(KrkteClosedLoopFlagChannel);
+                bool? kClosedLoop = kClVal.HasValue ? kClVal.Value != 0.0 : null;
+
+                bool hasNewPoint = KrkteAdvisor.Tick(kRpm, kLoad, kSrcVal, kClosedLoop, afFuelCut, afTempC, CurrentKrkteValue, IsKrkteNonScalar, 0.2);
                 KrkteAdvisorStatus = KrkteAdvisor.StatusText;
                 if (hasNewPoint)
                 {
-                    SuggestedKrkteDisplay = KrkteAdvisor.LatestSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
-                    AverageKrkteDisplay = KrkteAdvisor.AverageSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
+                    SuggestedKrkteDisplay = KrkteAdvisor.LatestSuggestedDisplay;
+                    AverageKrkteDisplay = IsKrkteNonScalar
+                        ? $"×{KrkteAdvisor.AverageSuggestedKrkte:F4}"
+                        : KrkteAdvisor.AverageSuggestedKrkte.ToString("F6", CultureInfo.InvariantCulture);
                 }
+            }
+
+            if (IsAutoSteadyDetecting || SelectedWorkspaceTabIndex == 4)
+            {
+                ProcessSteadyCalibratorTick(TryReadChannel);
             }
 
             var snap = SimulationSnapshot.FromState(_incaLiveState);

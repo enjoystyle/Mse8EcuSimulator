@@ -48,9 +48,33 @@ public sealed class WorkspaceLayoutProfile
     public double Gain { get; set; } = 0.65;
     public double MaxStepPct { get; set; } = 5.0;
 
+    public int AutoFuelSourceModeIndex { get; set; } = 0;
+    public string AutoFuelErrorSourceChannel { get; set; } = "AFR_NTK_415";
+    public int AutoFuelO2CalcModeIndex { get; set; } = 0;
+    public double AutoFuelO2TargetRef { get; set; } = 1.000;
+    public int AutoFuelTargetLambdaModeIndex { get; set; } = 0; // 0=即時訊號, 1=2D表
+    public string AutoFuelTargetLambdaSignal { get; set; } = "lamsol";
+    public string AutoFuelRpmChannel { get; set; } = string.Empty;
+    public string AutoFuelLoadChannel { get; set; } = string.Empty;
+    public string AutoFuelFuelCutChannel { get; set; } = string.Empty;
+    public string AutoFuelTempChannel { get; set; } = string.Empty;
+    public double AutoFuelMinTempC { get; set; } = 65.0;
+
     // 4. 閉迴路溫度門檻參數
-    public string O2TempParam { get; set; } = "FlMA_tLowrThdEngT_C";
+    public string O2TempParam { get; set; } = string.Empty;
     public double O2ForceTempC { get; set; } = 140.0;
+
+    // 4.5 燃料/噴嘴變更修正設定
+    public int KrkteModeIndex { get; set; } = 0;
+    public int KrkteO2CalcModeIndex { get; set; } = 0;
+    public double KrkteTargetAfr { get; set; } = 14.1;
+    public double KrkteTargetO2Trim { get; set; } = 1.000;
+    public double KrkteHoldTimeSec { get; set; } = 3.0;
+    public string KrkteParamName { get; set; } = "KRKTE";
+    public string KrkteRpmChannel { get; set; } = string.Empty;
+    public string KrkteLoadChannel { get; set; } = string.Empty;
+    public string KrkteO2TrimChannel { get; set; } = string.Empty;
+    public string KrkteClosedLoopFlagChannel { get; set; } = string.Empty;
 
     // 5. 自動標定錄製存檔設定
     public bool EnableAutoLogSave { get; set; } = false;
@@ -62,4 +86,31 @@ public sealed class WorkspaceLayoutProfile
     // 6. MAP 表格字體與欄寬聯動縮放設定
     public double MapGridFontSize { get; set; } = 12.0;
     public double MapGridColumnWidth { get; set; } = 68.0;
+
+    // 7. 定速多點標定（動力計/坡度）設定
+    public int SteadyModeIndex { get; set; } = 0;
+    public int SteadySingleWeightRuleIndex { get; set; } = 0;
+    public double SteadyLambda { get; set; } = 0.05;
+    public double SteadyHoldSec { get; set; } = 2.0;
+    public double SteadyXTol { get; set; } = 80.0;
+    public double SteadyYTol { get; set; } = 2.0;
+    public string SteadyTargetMapName { get; set; } = "KFRLSN";
+    public string SteadyXChannel { get; set; } = string.Empty;
+    public string SteadyYChannel { get; set; } = string.Empty;
+    public int SteadyErrorSourceModeIndex { get; set; } = 0;
+    public int SteadyWidebandUnitIndex { get; set; } = 0;
+    public string SteadyErrorChannel { get; set; } = "AFR_NTK_415";
+    public int SteadyO2CalcModeIndex { get; set; } = 0;
+    public double SteadyO2TargetRef { get; set; } = 1.000;
+    public double SteadyStoichAfr { get; set; } = 14.7;
+    public int SteadyTargetLambdaModeIndex { get; set; } = 0;
+    public string SteadyTargetLambdaSignal { get; set; } = "lamsol";
+    public string SteadyTargetLambdaMap { get; set; } = "KFLBTS";
+    public string SteadyFuelCutChannel { get; set; } = string.Empty;
+    public string SteadyTempChannel { get; set; } = string.Empty;
+    public double SteadyMinTempC { get; set; } = 65.0;
+    public double SteadyMaxStepPct { get; set; } = 5.0;
+    public double SteadyMaxTotalTrimPct { get; set; } = 25.0;
+    public double SteadyTargetMinPct { get; set; } = -1.5;
+    public double SteadyTargetMaxPct { get; set; } = 1.5;
 }

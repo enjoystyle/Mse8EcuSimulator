@@ -138,6 +138,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     public AutoTuneAnalyzer AutoTune { get; } = new();
     public MapAutoCalibrator AutoCalibrator { get; } = new();
     public KrkteAdvisorService KrkteAdvisor { get; } = new();
+    public BilinearLeastSquaresCalibrator SteadyCalibrator { get; } = new();
+    public ObservableCollection<SteadyPointRecord> SteadyRecords => SteadyCalibrator.Records;
     public CalibrationUndoRedoService UndoRedo { get; } = new();
 
     // =========================================================================
@@ -189,11 +191,22 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _autoFuelLogFolder =
         Path.Combine(AppContext.BaseDirectory, "AutoCalLogs");
 
-    [ObservableProperty] private int _krkteModeIndex = 0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsKrkteO2Mode))]
+    private int _krkteModeIndex = 0;
+    public bool IsKrkteO2Mode => KrkteModeIndex == 1;
+    [ObservableProperty] private int _krkteO2CalcModeIndex = 0;
     [ObservableProperty] private double _krkteTargetAfr = 14.1;
     [ObservableProperty] private double _krkteTargetO2Trim = 1.000;
     [ObservableProperty] private double _krkteHoldTimeSec = 3.0;
+    [ObservableProperty] private string _krkteParamName = "KRKTE";
     [ObservableProperty] private double _currentKrkteValue;
+    [ObservableProperty] private string _currentKrkteDisplay = "—";
+    [ObservableProperty] private bool _isKrkteNonScalar;
+    [ObservableProperty] private string _krkteRpmChannel = string.Empty;
+    [ObservableProperty] private string _krkteLoadChannel = string.Empty;
+    [ObservableProperty] private string _krkteO2TrimChannel = string.Empty;
+    [ObservableProperty] private string _krkteClosedLoopFlagChannel = string.Empty;
     [ObservableProperty] private string _suggestedKrkteDisplay = "—";
     [ObservableProperty] private string _averageKrkteDisplay = "—";
     [ObservableProperty] private string _krkteAdvisorStatus = "待命中：設定目標與穩定時間後按「開始 / 暫停採樣」";
@@ -204,6 +217,21 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _autoFuelTargetMapName = "KFRLSN";
     [ObservableProperty] private string _autoFuelLambdaMapName = "KFLBTS";
     [ObservableProperty] private string _autoFuelAfrChannelName = "AFR_NTK_415";
+    [ObservableProperty] private string _autoFuelErrorSourceChannel = "AFR_NTK_415";
+    [ObservableProperty] private int _autoFuelO2CalcModeIndex = 0;
+    [ObservableProperty] private double _autoFuelO2TargetRef = 1.000;
+    [ObservableProperty] private string _autoFuelRpmChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelLoadChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelFuelCutChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelTempChannel = string.Empty;
+    [ObservableProperty] private double _autoFuelMinTempC = 65.0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelLiveLambdaMode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelTableLambdaMode))]
+    private int _autoFuelTargetLambdaModeIndex = 0;
+    public bool IsAutoFuelLiveLambdaMode => AutoFuelTargetLambdaModeIndex == 0;
+    public bool IsAutoFuelTableLambdaMode => AutoFuelTargetLambdaModeIndex == 1;
+    [ObservableProperty] private string _autoFuelTargetLambdaSignalName = "lamsol";
     [ObservableProperty] private double _autoFuelStoichAfr = 14.7;
     [ObservableProperty] private double _autoFuelRpmTol = 100.0;
     [ObservableProperty] private double _autoFuelTpsTol = 1.5;
@@ -217,12 +245,112 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _autoFuelProgressText = "進度：0 / 0 格已達標";
     [ObservableProperty] private DataView? _autoFuelMapView;
     [ObservableProperty] private int _autoFuelVisualVersion;
-    [ObservableProperty] private int _autoFuelSourceModeIndex = 0;
-    [ObservableProperty] private string _o2ClosedLoopTempParam = "FlMA_tLowrThdEngT_C";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelAfrMode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelO2Mode))]
+    private int _autoFuelSourceModeIndex = 0;
+    public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0;
+    public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1;
+    [ObservableProperty] private string _o2ClosedLoopTempParam = string.Empty;
+    [ObservableProperty] private string _o2TempCurrentValueDisplay = "—";
     [ObservableProperty] private double _o2ForceOpenLoopTempC = 140.0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
+    private bool _enableO2TempOverride = false;
     [ObservableProperty] private bool _isEcuO2ClosedLoopEnabled = true;
 
+    partial void OnKrkteO2CalcModeIndexChanged(int value)
+    {
+        KrkteTargetO2Trim = value == 1 ? 0.0 : 1.000;
+    }
+
+    partial void OnKrkteParamNameChanged(string value) => RefreshCurrentKrkteReadout();
+
+    partial void OnO2ClosedLoopTempParamChanged(string value) => RefreshO2TempThresholdReadout();
+
+    partial void OnAutoFuelO2CalcModeIndexChanged(int value)
+    {
+        AutoFuelO2TargetRef = value == 1 ? 0.0 : 1.000;
+    }
+
+    partial void OnAutoFuelErrorSourceChannelChanged(string value)
+    {
+        if (AutoFuelSourceModeIndex == 0 && !string.IsNullOrWhiteSpace(value))
+            AutoFuelAfrChannelName = value;
+    }
+
     [ObservableProperty] private int _selectedWorkspaceTabIndex;
+
+    // =========================================================================
+    // 定速多點標定（動力計/坡度）
+    // =========================================================================
+    [ObservableProperty] private int _steadyModeIndex = 0; // 0=多點聯立, 1=單點自動, 2=手動逐點
+    [ObservableProperty] private int _steadySingleWeightRuleIndex = 0; // 0=比例分配, 1=權重正規化投影
+    [ObservableProperty] private double _steadyLambda = 0.05;
+    [ObservableProperty] private double _steadyHoldSec = 2.0;
+    [ObservableProperty] private double _steadyXTol = 80.0;
+    [ObservableProperty] private double _steadyYTol = 2.0;
+    [ObservableProperty] private string _steadyTargetMapName = "KFRLSN";
+    [ObservableProperty] private string _steadyXChannel = string.Empty;
+    [ObservableProperty] private string _steadyYChannel = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSteadyAfrMode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyO2Mode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
+    private int _steadyErrorSourceModeIndex = 0;
+    public bool IsSteadyAfrMode => SteadyErrorSourceModeIndex == 0;
+    public bool IsSteadyO2Mode => SteadyErrorSourceModeIndex == 1;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
+    private int _steadyWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
+    public bool IsSteadyStoichVisible => SteadyErrorSourceModeIndex == 0 && SteadyWidebandUnitIndex == 0;
+    public bool IsSteadyO2ForceOpenLoopWarningVisible => IsSteadyO2Mode && EnableO2TempOverride;
+    [ObservableProperty] private string _steadyErrorChannel = "AFR_NTK_415";
+    [ObservableProperty] private int _steadyO2CalcModeIndex = 0;
+    [ObservableProperty] private double _steadyO2TargetRef = 1.000;
+    [ObservableProperty] private double _steadyStoichAfr = 14.7;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSteadyLiveLambdaMode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyTableLambdaMode))]
+    private int _steadyTargetLambdaModeIndex = 0;
+    public bool IsSteadyLiveLambdaMode => SteadyTargetLambdaModeIndex == 0;
+    public bool IsSteadyTableLambdaMode => SteadyTargetLambdaModeIndex == 1;
+    [ObservableProperty] private string _steadyTargetLambdaSignal = "lamsol";
+    [ObservableProperty] private string _steadyTargetLambdaMap = "KFLBTS";
+    [ObservableProperty] private string _steadyFuelCutChannel = string.Empty;
+    [ObservableProperty] private string _steadyTempChannel = string.Empty;
+    [ObservableProperty] private double _steadyMinTempC = 65.0;
+    [ObservableProperty] private double _steadyGain = 0.65;
+    [ObservableProperty] private double _steadyMaxStepPct = 5.0;
+    [ObservableProperty] private double _steadyMaxTotalTrimPct = 25.0;
+    [ObservableProperty] private double _steadyTargetMinPct = -1.5;
+    [ObservableProperty] private double _steadyTargetMaxPct = 1.5;
+    [ObservableProperty] private bool _isAutoSteadyDetecting;
+    [ObservableProperty] private int _steadyMapPreviewModeIndex = 0;
+    [ObservableProperty] private DataView? _steadyMapPreviewView;
+    [ObservableProperty] private SteadyPointRecord? _selectedSteadyRecord;
+    [ObservableProperty] private string _steadyStatusBanner = "待命中：設定目標 MAP、X/Y 軸與誤差來源後，可記錄多個定速工況點";
+    [ObservableProperty] private string _steadyLiveReadout = "X: — | Y: — | 實測: — | 目標: — | 誤差: —";
+
+    partial void OnSteadyO2CalcModeIndexChanged(int value)
+    {
+        SteadyO2TargetRef = value == 1 ? 0.0 : 1.000;
+    }
+
+    partial void OnSteadyMapPreviewModeIndexChanged(int value) => RebuildSteadyMapPreviewView();
+
+    partial void OnSteadyTargetMapNameChanged(string value) => RebuildSteadyMapPreviewView();
+
+    partial void OnSteadyTargetMinPctChanged(double value) => RefreshSteadyRecordsTargetBand();
+
+    partial void OnSteadyTargetMaxPctChanged(double value) => RefreshSteadyRecordsTargetBand();
+
+    protected void RefreshSteadyRecordsTargetBand()
+    {
+        foreach (var rec in SteadyCalibrator.Records)
+            rec.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+    }
 
     protected CalibrationEditorViewModelBase(CalibrationData calibration, ICalibrationTarget target)
     {
@@ -512,13 +640,59 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             MaxStepPct = AutoFuelMaxStepPct,
             O2TempParam = O2ClosedLoopTempParam,
             O2ForceTempC = O2ForceOpenLoopTempC,
+            AutoFuelSourceModeIndex = AutoFuelSourceModeIndex,
+            AutoFuelErrorSourceChannel = AutoFuelErrorSourceChannel,
+            AutoFuelO2CalcModeIndex = AutoFuelO2CalcModeIndex,
+            AutoFuelO2TargetRef = AutoFuelO2TargetRef,
+            AutoFuelTargetLambdaModeIndex = AutoFuelTargetLambdaModeIndex,
+            AutoFuelTargetLambdaSignal = AutoFuelTargetLambdaSignalName,
+            AutoFuelRpmChannel = AutoFuelRpmChannel,
+            AutoFuelLoadChannel = AutoFuelLoadChannel,
+            AutoFuelFuelCutChannel = AutoFuelFuelCutChannel,
+            AutoFuelTempChannel = AutoFuelTempChannel,
+            AutoFuelMinTempC = AutoFuelMinTempC,
+            KrkteModeIndex = KrkteModeIndex,
+            KrkteO2CalcModeIndex = KrkteO2CalcModeIndex,
+            KrkteTargetAfr = KrkteTargetAfr,
+            KrkteTargetO2Trim = KrkteTargetO2Trim,
+            KrkteHoldTimeSec = KrkteHoldTimeSec,
+            KrkteParamName = KrkteParamName,
+            KrkteRpmChannel = KrkteRpmChannel,
+            KrkteLoadChannel = KrkteLoadChannel,
+            KrkteO2TrimChannel = KrkteO2TrimChannel,
+            KrkteClosedLoopFlagChannel = KrkteClosedLoopFlagChannel,
             EnableAutoLogSave = AutoFuelEnableLogSave,
             LogDurationSec = AutoFuelLogDurationSec,
             LogFormatIndex = AutoFuelLogFormatIndex,
             LogFileNamePattern = AutoFuelLogPattern,
             LogOutputDirectory = AutoFuelLogFolder,
             MapGridFontSize = MapGridFontSize,
-            MapGridColumnWidth = MapGridColumnWidth
+            MapGridColumnWidth = MapGridColumnWidth,
+            SteadyModeIndex = SteadyModeIndex,
+            SteadySingleWeightRuleIndex = SteadySingleWeightRuleIndex,
+            SteadyLambda = SteadyLambda,
+            SteadyHoldSec = SteadyHoldSec,
+            SteadyXTol = SteadyXTol,
+            SteadyYTol = SteadyYTol,
+            SteadyTargetMapName = SteadyTargetMapName,
+            SteadyXChannel = SteadyXChannel,
+            SteadyYChannel = SteadyYChannel,
+            SteadyErrorSourceModeIndex = SteadyErrorSourceModeIndex,
+            SteadyWidebandUnitIndex = SteadyWidebandUnitIndex,
+            SteadyErrorChannel = SteadyErrorChannel,
+            SteadyO2CalcModeIndex = SteadyO2CalcModeIndex,
+            SteadyO2TargetRef = SteadyO2TargetRef,
+            SteadyStoichAfr = SteadyStoichAfr,
+            SteadyTargetLambdaModeIndex = SteadyTargetLambdaModeIndex,
+            SteadyTargetLambdaSignal = SteadyTargetLambdaSignal,
+            SteadyTargetLambdaMap = SteadyTargetLambdaMap,
+            SteadyFuelCutChannel = SteadyFuelCutChannel,
+            SteadyTempChannel = SteadyTempChannel,
+            SteadyMinTempC = SteadyMinTempC,
+            SteadyMaxStepPct = SteadyMaxStepPct,
+            SteadyMaxTotalTrimPct = SteadyMaxTotalTrimPct,
+            SteadyTargetMinPct = SteadyTargetMinPct,
+            SteadyTargetMaxPct = SteadyTargetMaxPct
         };
 
         foreach (var slot in KpiSlots)
@@ -644,8 +818,38 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelMaxErrPct = profile.MaxErrPct;
             AutoFuelGain = profile.Gain;
             AutoFuelMaxStepPct = profile.MaxStepPct;
-            O2ClosedLoopTempParam = profile.O2TempParam;
+            O2ClosedLoopTempParam = profile.O2TempParam ?? string.Empty;
             O2ForceOpenLoopTempC = profile.O2ForceTempC;
+            EnableO2TempOverride = false;
+            _savedOriginalO2TempThreshold = null;
+
+            AutoFuelSourceModeIndex = profile.AutoFuelSourceModeIndex;
+            AutoFuelErrorSourceChannel = !string.IsNullOrWhiteSpace(profile.AutoFuelErrorSourceChannel)
+                ? profile.AutoFuelErrorSourceChannel
+                : profile.AfrChannel;
+            AutoFuelO2CalcModeIndex = profile.AutoFuelO2CalcModeIndex;
+            AutoFuelO2TargetRef = profile.AutoFuelO2TargetRef;
+            AutoFuelTargetLambdaModeIndex = profile.AutoFuelTargetLambdaModeIndex;
+            AutoFuelTargetLambdaSignalName = !string.IsNullOrWhiteSpace(profile.AutoFuelTargetLambdaSignal)
+                ? profile.AutoFuelTargetLambdaSignal
+                : "lamsol";
+            AutoFuelRpmChannel = profile.AutoFuelRpmChannel ?? string.Empty;
+            AutoFuelLoadChannel = profile.AutoFuelLoadChannel ?? string.Empty;
+            AutoFuelFuelCutChannel = profile.AutoFuelFuelCutChannel ?? string.Empty;
+            AutoFuelTempChannel = profile.AutoFuelTempChannel ?? string.Empty;
+            AutoFuelMinTempC = profile.AutoFuelMinTempC > -40 ? profile.AutoFuelMinTempC : 65.0;
+
+            KrkteModeIndex = profile.KrkteModeIndex;
+            KrkteO2CalcModeIndex = profile.KrkteO2CalcModeIndex;
+            KrkteTargetAfr = profile.KrkteTargetAfr > 0 ? profile.KrkteTargetAfr : 14.1;
+            KrkteTargetO2Trim = profile.KrkteTargetO2Trim;
+            KrkteHoldTimeSec = profile.KrkteHoldTimeSec > 0 ? profile.KrkteHoldTimeSec : 3.0;
+            KrkteParamName = string.IsNullOrWhiteSpace(profile.KrkteParamName) ? "KRKTE" : profile.KrkteParamName;
+            KrkteRpmChannel = profile.KrkteRpmChannel ?? string.Empty;
+            KrkteLoadChannel = profile.KrkteLoadChannel ?? string.Empty;
+            KrkteO2TrimChannel = profile.KrkteO2TrimChannel ?? string.Empty;
+            KrkteClosedLoopFlagChannel = profile.KrkteClosedLoopFlagChannel ?? string.Empty;
+
             AutoFuelEnableLogSave = profile.EnableAutoLogSave;
             AutoFuelLogDurationSec = profile.LogDurationSec > 0 ? profile.LogDurationSec : 3.0;
             AutoFuelLogFormatIndex = profile.LogFormatIndex;
@@ -667,8 +871,38 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 MapGridColumnWidth = 68.0;
             }
 
+            SteadyModeIndex = profile.SteadyModeIndex;
+            SteadySingleWeightRuleIndex = profile.SteadySingleWeightRuleIndex;
+            SteadyLambda = profile.SteadyLambda > 0 ? profile.SteadyLambda : 0.05;
+            SteadyHoldSec = profile.SteadyHoldSec > 0 ? profile.SteadyHoldSec : 2.0;
+            SteadyXTol = profile.SteadyXTol > 0 ? profile.SteadyXTol : 80.0;
+            SteadyYTol = profile.SteadyYTol > 0 ? profile.SteadyYTol : 2.0;
+            SteadyTargetMapName = !string.IsNullOrWhiteSpace(profile.SteadyTargetMapName) ? profile.SteadyTargetMapName : "KFRLSN";
+            SteadyXChannel = profile.SteadyXChannel ?? string.Empty;
+            SteadyYChannel = profile.SteadyYChannel ?? string.Empty;
+            SteadyErrorSourceModeIndex = profile.SteadyErrorSourceModeIndex;
+            SteadyWidebandUnitIndex = profile.SteadyWidebandUnitIndex;
+            SteadyErrorChannel = !string.IsNullOrWhiteSpace(profile.SteadyErrorChannel) ? profile.SteadyErrorChannel : "AFR_NTK_415";
+            SteadyO2CalcModeIndex = profile.SteadyO2CalcModeIndex;
+            SteadyO2TargetRef = profile.SteadyO2TargetRef;
+            SteadyStoichAfr = profile.SteadyStoichAfr > 0 ? profile.SteadyStoichAfr : 14.7;
+            SteadyTargetLambdaModeIndex = profile.SteadyTargetLambdaModeIndex;
+            SteadyTargetLambdaSignal = !string.IsNullOrWhiteSpace(profile.SteadyTargetLambdaSignal) ? profile.SteadyTargetLambdaSignal : "lamsol";
+            SteadyTargetLambdaMap = !string.IsNullOrWhiteSpace(profile.SteadyTargetLambdaMap) ? profile.SteadyTargetLambdaMap : "KFLBTS";
+            SteadyFuelCutChannel = profile.SteadyFuelCutChannel ?? string.Empty;
+            SteadyTempChannel = profile.SteadyTempChannel ?? string.Empty;
+            SteadyMinTempC = profile.SteadyMinTempC > -40 ? profile.SteadyMinTempC : 65.0;
+            SteadyMaxStepPct = profile.SteadyMaxStepPct > 0 ? profile.SteadyMaxStepPct : 5.0;
+            SteadyMaxTotalTrimPct = profile.SteadyMaxTotalTrimPct > 0 ? profile.SteadyMaxTotalTrimPct : 25.0;
+            SteadyTargetMinPct = profile.SteadyTargetMinPct;
+            SteadyTargetMaxPct = profile.SteadyTargetMaxPct;
+            RefreshSteadyRecordsTargetBand();
+
             AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
             RebuildAutoFuelMapView();
+            RebuildSteadyMapPreviewView();
+            RefreshCurrentKrkteReadout();
+            RefreshO2TempThresholdReadout();
             StatusMessage = $"已載入工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
         }
         catch (Exception ex)
@@ -742,10 +976,92 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         AutoFuelVisualVersion++;
     }
 
-    private void RefreshCurrentKrkteReadout()
+    protected void RefreshCurrentKrkteReadout()
     {
-        try { CurrentKrkteValue = _target.ReadScalar("KRKTE"); }
-        catch { CurrentKrkteValue = 0; }
+        string pName = (KrkteParamName ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(pName))
+        {
+            CurrentKrkteValue = 0;
+            IsKrkteNonScalar = false;
+            CurrentKrkteDisplay = "—";
+            return;
+        }
+
+        try
+        {
+            var meta = _target.GetParameterMetadata(pName);
+            if (meta == null)
+            {
+                CurrentKrkteValue = 0;
+                IsKrkteNonScalar = false;
+                CurrentKrkteDisplay = "— (未找到)";
+                return;
+            }
+
+            if (meta.Kind == DcmBlockKind.Festwert)
+            {
+                IsKrkteNonScalar = false;
+                double val = _target.ReadScalar(meta.Name);
+                CurrentKrkteValue = val;
+                CurrentKrkteDisplay = val.ToString("F6", CultureInfo.InvariantCulture);
+            }
+            else if (meta.Kind is DcmBlockKind.Kennlinie or DcmBlockKind.Festkennlinie or DcmBlockKind.Gruppenkennlinie)
+            {
+                IsKrkteNonScalar = true;
+                double[] arr = _target.ReadCurve1D(meta.Name);
+                double mean = arr.Length > 0 ? arr.Average() : 0;
+                CurrentKrkteValue = mean;
+                CurrentKrkteDisplay = $"Curve [{arr.Length}] (均值 {mean:F4})";
+            }
+            else
+            {
+                IsKrkteNonScalar = true;
+                double[,] map = _target.ReadMap2D(meta.Name);
+                int r = map.GetLength(0);
+                int c = map.GetLength(1);
+                double sum = 0;
+                int cnt = r * c;
+                for (int i = 0; i < r; i++)
+                    for (int j = 0; j < c; j++)
+                        sum += map[i, j];
+                double mean = cnt > 0 ? sum / cnt : 0;
+                CurrentKrkteValue = mean;
+                CurrentKrkteDisplay = $"MAP [{r}×{c}] (均值 {mean:F4})";
+            }
+        }
+        catch
+        {
+            CurrentKrkteValue = 0;
+            IsKrkteNonScalar = false;
+            CurrentKrkteDisplay = "—";
+        }
+    }
+
+    protected void RefreshO2TempThresholdReadout()
+    {
+        string pName = (O2ClosedLoopTempParam ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(pName))
+        {
+            O2TempCurrentValueDisplay = "—";
+            return;
+        }
+
+        try
+        {
+            var meta = _target.GetParameterMetadata(pName);
+            if (meta == null || meta.Kind != DcmBlockKind.Festwert)
+            {
+                O2TempCurrentValueDisplay = "—";
+                return;
+            }
+            double val = _target.ReadScalar(meta.Name);
+            string unit = string.IsNullOrWhiteSpace(meta.UnitW) ? "°C" : meta.UnitW;
+            O2TempCurrentValueDisplay = $"{val:F1} {unit}";
+        }
+        catch
+        {
+            O2TempCurrentValueDisplay = "—";
+        }
     }
 
     [RelayCommand]
@@ -753,6 +1069,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         RefreshCurrentKrkteReadout();
         KrkteAdvisor.Mode = KrkteModeIndex == 0 ? KrkteRefMode.ExternalAfr : KrkteRefMode.ClosedLoopO2;
+        KrkteAdvisor.O2Mode = KrkteO2CalcModeIndex == 1 ? O2CalcMode.Percentage : O2CalcMode.Ratio;
         KrkteAdvisor.TargetAfr = KrkteTargetAfr;
         KrkteAdvisor.TargetO2Trim = KrkteTargetO2Trim;
         KrkteAdvisor.HoldTimeSec = KrkteHoldTimeSec;
@@ -769,6 +1086,282 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         SuggestedKrkteDisplay = "—";
         AverageKrkteDisplay = "—";
         KrkteAdvisorStatus = KrkteAdvisor.StatusText;
+    }
+
+    [RelayCommand]
+    private void SwapSteadyAxes()
+    {
+        (SteadyXChannel, SteadyYChannel) = (SteadyYChannel, SteadyXChannel);
+        (SteadyXTol, SteadyYTol) = (SteadyYTol, SteadyXTol);
+        StatusMessage = $"已對調定速標定 X / Y 軸：X={SteadyXChannel} (±{SteadyXTol}), Y={SteadyYChannel} (±{SteadyYTol})";
+    }
+
+    [RelayCommand]
+    private void ToggleAutoSteadyRecord()
+    {
+        IsAutoSteadyDetecting = !IsAutoSteadyDetecting;
+        SteadyCalibrator.ResetSteadyBuffer();
+        SteadyStatusBanner = IsAutoSteadyDetecting
+            ? "🟡 已啟動自動偵測穩態記錄（滿足維持時間將自動新增/處理穩態點）"
+            : "已暫停自動偵測穩態記錄";
+    }
+
+    [RelayCommand]
+    private void DeleteSelectedSteadyRecord()
+    {
+        if (SelectedSteadyRecord == null) return;
+        SteadyCalibrator.Records.Remove(SelectedSteadyRecord);
+        SelectedSteadyRecord = null;
+        SteadyStatusBanner = $"已刪除選取定速點（剩餘 {SteadyCalibrator.Records.Count} 筆）";
+    }
+
+    [RelayCommand]
+    private void ClearSteadyRecords()
+    {
+        SteadyCalibrator.Records.Clear();
+        SteadyCalibrator.ResetSnapshot();
+        RebuildSteadyMapPreviewView();
+        SteadyStatusBanner = "已清空定速紀錄與求解預覽";
+    }
+
+    [RelayCommand]
+    private void SolveSteadyLeastSquares()
+    {
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            return;
+        }
+
+        double[,] curMap = _target.ReadMap2D(meta.Name);
+        int rows = curMap.GetLength(0);
+        int cols = curMap.GetLength(1);
+        SteadyCalibrator.EnsureSnapshot(meta.Name, curMap);
+        SteadyCalibrator.SolveRidgeLeastSquares(rows, cols, SteadyLambda, SteadyMaxTotalTrimPct);
+        RefreshSteadyRecordsTargetBand();
+        RebuildSteadyMapPreviewView();
+
+        int activeCount = SteadyCalibrator.Records.Count(r => r.IsEnabled);
+        double avgAbsRes = activeCount > 0
+            ? SteadyCalibrator.Records.Where(r => r.IsEnabled && r.PredictedResidualPct.HasValue).Average(r => Math.Abs(r.PredictedResidualPct!.Value))
+            : 0;
+        SteadyStatusBanner = $"🧮 聯立求解完成（參與 {activeCount} 筆定速點，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
+    }
+
+    [RelayCommand]
+    private void ApplySteadyDeltaToMap()
+    {
+        if (!EnsureCanEditCalibration()) return;
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            return;
+        }
+
+        if (SteadyCalibrator.LastSolvedDeltaPct == null)
+            SolveSteadyLeastSquares();
+
+        double[,]? delta = SteadyCalibrator.LastSolvedDeltaPct;
+        if (delta == null) return;
+
+        double[,] beforeMap = _target.ReadMap2D(meta.Name);
+        int rows = beforeMap.GetLength(0);
+        int cols = beforeMap.GetLength(1);
+        if (delta.GetLength(0) != rows || delta.GetLength(1) != cols)
+        {
+            SteadyStatusBanner = "目標 MAP 維度與求解結果不相符，請重新求解。";
+            return;
+        }
+
+        SteadyCalibrator.EnsureSnapshot(meta.Name, beforeMap);
+        double[,] baseSnapshot = SteadyCalibrator.InitialMapSnapshot ?? beforeMap;
+        double[,] afterMap = new double[rows, cols];
+        int changedCells = 0;
+
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double dPct = delta[r, c];
+                if (Math.Abs(dPct) < 1e-4)
+                {
+                    afterMap[r, c] = beforeMap[r, c];
+                    continue;
+                }
+                double candidate = beforeMap[r, c] * (1.0 + dPct / 100.0);
+                double baseVal = baseSnapshot[r, c];
+                if (Math.Abs(baseVal) > 1e-9)
+                {
+                    double minV = baseVal * (1.0 - SteadyMaxTotalTrimPct / 100.0);
+                    double maxV = baseVal * (1.0 + SteadyMaxTotalTrimPct / 100.0);
+                    if (minV > maxV) (minV, maxV) = (maxV, minV);
+                    candidate = Math.Clamp(candidate, minV, maxV);
+                }
+                afterMap[r, c] = Math.Round(candidate, 4);
+                if (Math.Abs(afterMap[r, c] - beforeMap[r, c]) > 1e-6)
+                    changedCells++;
+            }
+        }
+
+        if (changedCells == 0)
+        {
+            SteadyStatusBanner = "無顯著變動格點需要寫入。";
+            return;
+        }
+
+        _target.WriteMap2D(meta.Name, afterMap);
+        UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, afterMap, "定速多點聯立求解修正");
+        RefreshDiffList();
+        DirtyVersion++;
+        RebuildAutoFuelMapView();
+        RebuildSteadyMapPreviewView();
+        RaiseMapDataUpdated(meta.Name);
+        if (string.Equals(SelectedParameterName, meta.Name, StringComparison.OrdinalIgnoreCase))
+            LoadSelectedParameterToEditor(meta.Name);
+
+        SteadyStatusBanner = $"✔ 已套用聯立修正至 {meta.Name}（共更新 {changedCells} 格，可按 Ctrl+Z 復原）";
+        StatusMessage = SteadyStatusBanner;
+    }
+
+    [RelayCommand]
+    private void ApplySelectedSteadyPoint()
+    {
+        if (!EnsureCanEditCalibration()) return;
+        if (SelectedSteadyRecord == null)
+        {
+            SteadyStatusBanner = "請先於清單選取一筆定速點。";
+            return;
+        }
+
+        ApplySingleSteadyPointToMap(SelectedSteadyRecord, "手動單點權重寫入");
+    }
+
+    protected bool ApplySingleSteadyPointToMap(SteadyPointRecord point, string actionLabel)
+    {
+        point.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
+        if (BilinearLeastSquaresCalibrator.IsWithinTargetBand(point.ErrorPct, SteadyTargetMinPct, SteadyTargetMaxPct))
+        {
+            double lo = Math.Min(SteadyTargetMinPct, SteadyTargetMaxPct);
+            double hi = Math.Max(SteadyTargetMinPct, SteadyTargetMaxPct);
+            SteadyStatusBanner = $"✔ 已達標（誤差 {point.ErrorPct:+0.00;-0.00;0.00}% 落於 [{lo:+0.00;-0.00;0.00}%, {hi:+0.00;-0.00;0.00}%]），不重複寫入 MAP";
+            return false;
+        }
+
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            SteadyStatusBanner = $"找不到 2D 目標 MAP：{SteadyTargetMapName}";
+            return false;
+        }
+
+        double[,] beforeMap = _target.ReadMap2D(meta.Name);
+        int rows = beforeMap.GetLength(0);
+        int cols = beforeMap.GetLength(1);
+        SteadyCalibrator.EnsureSnapshot(meta.Name, beforeMap);
+        double[,] baseSnapshot = SteadyCalibrator.InitialMapSnapshot ?? beforeMap;
+
+        var rule = SteadySingleWeightRuleIndex == 1
+            ? SinglePointWeightRule.NormalizedProjection
+            : SinglePointWeightRule.Proportional;
+        double[,] stepDelta = BilinearLeastSquaresCalibrator.ComputeSinglePointDelta(
+            rows, cols, point, rule, SteadyGain, SteadyMaxStepPct);
+
+        double[,] afterMap = new double[rows, cols];
+        int changed = 0;
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double dPct = stepDelta[r, c];
+                if (Math.Abs(dPct) < 1e-4)
+                {
+                    afterMap[r, c] = beforeMap[r, c];
+                    continue;
+                }
+                double candidate = beforeMap[r, c] * (1.0 + dPct / 100.0);
+                double baseVal = baseSnapshot[r, c];
+                if (Math.Abs(baseVal) > 1e-9)
+                {
+                    double minV = baseVal * (1.0 - SteadyMaxTotalTrimPct / 100.0);
+                    double maxV = baseVal * (1.0 + SteadyMaxTotalTrimPct / 100.0);
+                    if (minV > maxV) (minV, maxV) = (maxV, minV);
+                    candidate = Math.Clamp(candidate, minV, maxV);
+                }
+                afterMap[r, c] = Math.Round(candidate, 4);
+                if (Math.Abs(afterMap[r, c] - beforeMap[r, c]) > 1e-6)
+                    changed++;
+            }
+        }
+
+        if (changed == 0) return false;
+
+        _target.WriteMap2D(meta.Name, afterMap);
+        UndoRedo.Record2DChange(meta.Name, meta.Kind, beforeMap, afterMap, actionLabel);
+        RefreshDiffList();
+        DirtyVersion++;
+        RebuildAutoFuelMapView();
+        RebuildSteadyMapPreviewView();
+        RaiseMapDataUpdated(meta.Name);
+        if (string.Equals(SelectedParameterName, meta.Name, StringComparison.OrdinalIgnoreCase))
+            LoadSelectedParameterToEditor(meta.Name);
+
+        SteadyStatusBanner = $"✔ 已套用單點權重修正至 {meta.Name}（{changed} 格，誤差 {point.ErrorPct:+0.00;-0.00;0.00}%）";
+        return true;
+    }
+
+    public void RebuildSteadyMapPreviewView()
+    {
+        var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            SteadyMapPreviewView = null;
+            return;
+        }
+
+        double[,] curMap = _target.ReadMap2D(meta.Name);
+        int rows = curMap.GetLength(0);
+        int cols = curMap.GetLength(1);
+        double[,]? delta = SteadyCalibrator.LastSolvedDeltaPct;
+        double[,]? weight = SteadyCalibrator.LastAccumulatedWeight;
+
+        var dt = new DataTable();
+        dt.Columns.Add(new DataColumn("RowAxisCol", typeof(string)) { Caption = "Y \\ X", ReadOnly = true });
+        for (int c = 0; c < cols; c++)
+        {
+            string hdr = c < meta.AxisX.Length ? meta.AxisX[c].ToString("G5", CultureInfo.InvariantCulture) : $"C{c}";
+            dt.Columns.Add(new DataColumn($"C{c}", typeof(string)) { Caption = hdr, ReadOnly = true });
+        }
+
+        var mode = (SteadyMapPreviewMode)SteadyMapPreviewModeIndex;
+        for (int r = 0; r < rows; r++)
+        {
+            var row = dt.NewRow();
+            row[0] = r < meta.AxisY.Length ? meta.AxisY[r].ToString("G5", CultureInfo.InvariantCulture) : $"R{r}";
+            for (int c = 0; c < cols; c++)
+            {
+                double d = (delta != null && r < delta.GetLength(0) && c < delta.GetLength(1)) ? delta[r, c] : 0;
+                double w = (weight != null && r < weight.GetLength(0) && c < weight.GetLength(1)) ? weight[r, c] : 0;
+                row[c + 1] = mode switch
+                {
+                    SteadyMapPreviewMode.AccumulatedWeight => w > 1e-4 ? w.ToString("F2", CultureInfo.InvariantCulture) : "—",
+                    SteadyMapPreviewMode.PredictedNewValue => Math.Round(curMap[r, c] * (1.0 + d / 100.0), 4).ToString("G6", CultureInfo.InvariantCulture),
+                    _ => Math.Abs(d) > 1e-4 ? d.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + "%" : "0.00%"
+                };
+            }
+            dt.Rows.Add(row);
+        }
+
+        SteadyMapPreviewView = dt.DefaultView;
+    }
+
+    [RelayCommand]
+    private void SwapAutoFuelAxes()
+    {
+        (AutoFuelRpmChannel, AutoFuelLoadChannel) = (AutoFuelLoadChannel, AutoFuelRpmChannel);
+        (AutoFuelRpmTol, AutoFuelTpsTol) = (AutoFuelTpsTol, AutoFuelRpmTol);
+        StatusMessage = $"已對調 X / Y 軸來源與容許差：X={AutoFuelRpmChannel} (±{AutoFuelRpmTol}), Y={AutoFuelLoadChannel} (±{AutoFuelTpsTol})";
     }
 
     [RelayCommand]
@@ -800,6 +1393,49 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     }
 
     [RelayCommand]
+    private void ToggleO2TempOverride()
+    {
+        string paramName = O2ClosedLoopTempParam.Trim();
+        if (string.IsNullOrWhiteSpace(paramName))
+        {
+            EnableO2TempOverride = false;
+            StatusMessage = "請先選擇或輸入閉迴路溫度門檻參數名稱。";
+            return;
+        }
+
+        try
+        {
+            if (EnableO2TempOverride)
+            {
+                if (_savedOriginalO2TempThreshold == null)
+                {
+                    _savedOriginalO2TempThreshold = _target.ReadScalar(paramName);
+                }
+
+                _target.WriteScalar(paramName, O2ForceOpenLoopTempC);
+                StatusMessage = $"已啟用強制開迴路：{paramName} 設為 {O2ForceOpenLoopTempC:F1}（已備份原值 {_savedOriginalO2TempThreshold:F1}）";
+            }
+            else if (_savedOriginalO2TempThreshold.HasValue)
+            {
+                double restoreVal = _savedOriginalO2TempThreshold.Value;
+                _target.WriteScalar(paramName, restoreVal);
+                _savedOriginalO2TempThreshold = null;
+                StatusMessage = $"已取消強制開迴路並還原 {paramName} 為 {restoreVal:F1}";
+            }
+
+            RefreshO2TempThresholdReadout();
+            RefreshDiffList();
+            DirtyVersion++;
+        }
+        catch (Exception ex)
+        {
+            EnableO2TempOverride = !EnableO2TempOverride;
+            MessageBox.Show($"寫入閉迴路溫度門檻失敗（請確認參數 {paramName} 是否已載入）：\n{ex.Message}",
+                "閉迴路溫度門檻控制", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
     private void ToggleEcuO2ClosedLoop()
     {
         string paramName = O2ClosedLoopTempParam.Trim();
@@ -825,6 +1461,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 StatusMessage = $"已將 {paramName} 還原為 {restoreVal:F1} °C（恢復 ECU 含氧閉迴路）";
             }
 
+            RefreshO2TempThresholdReadout();
             RefreshDiffList();
             DirtyVersion++;
         }
@@ -1001,8 +1638,17 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         var cfg = AutoCalibrator.Config;
         cfg.SourceMode = (FuelCalSourceMode)AutoFuelSourceModeIndex;
         cfg.TargetFuelMapName = AutoFuelTargetMapName.Trim();
+        cfg.TargetLambdaMode = AutoFuelTargetLambdaModeIndex == 1
+            ? TargetLambdaSourceMode.MapTable2D
+            : TargetLambdaSourceMode.LiveSignal;
+        cfg.TargetLambdaSignalName = AutoFuelTargetLambdaSignalName.Trim();
         cfg.TargetLambdaMapName = AutoFuelLambdaMapName.Trim();
-        cfg.MeasuredAfrChannel = AutoFuelAfrChannelName.Trim();
+        cfg.MinEngineTempC = AutoFuelMinTempC;
+        cfg.MeasuredAfrChannel = !string.IsNullOrWhiteSpace(AutoFuelErrorSourceChannel)
+            ? AutoFuelErrorSourceChannel.Trim()
+            : AutoFuelAfrChannelName.Trim();
+        cfg.O2Mode = AutoFuelO2CalcModeIndex == 1 ? O2CalcMode.Percentage : O2CalcMode.Ratio;
+        cfg.O2TargetRef = AutoFuelO2TargetRef;
         cfg.StoichAfr = AutoFuelStoichAfr;
         cfg.RpmTolerance = AutoFuelRpmTol;
         cfg.TpsTolerancePct = AutoFuelTpsTol;

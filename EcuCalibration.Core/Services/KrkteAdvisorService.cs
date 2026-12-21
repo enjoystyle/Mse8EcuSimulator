@@ -8,7 +8,13 @@ namespace Mse8EcuSimulator.Services;
 public enum KrkteRefMode
 {
     ExternalAfr = 0,     // 模式 1：外部寬域 AFR vs 目標 AFR
-    ClosedLoopO2 = 1     // 模式 2：內部 O2 閉迴路修正 (fr_w) vs O2 修正量目標
+    ClosedLoopO2 = 1     // 模式 2：內部 O2 閉迴路修正 vs O2 修正量目標
+}
+
+public enum O2CalcMode
+{
+    Ratio = 0,           // 比值類 (如 1.00 / 0.95 / 1.03)
+    Percentage = 1       // 百分比 % 類 (如 0 / -5 / 3)
 }
 
 public sealed record KrkteSamplePoint(
@@ -18,16 +24,18 @@ public sealed record KrkteSamplePoint(
     double MeasuredValue,
     double TargetValue,
     double RatioPct,
-    double SuggestedKrkte);
+    double SuggestedKrkte,
+    string SuggestedDisplay = "");
 
 public sealed class KrkteAdvisorService
 {
     public KrkteRefMode Mode { get; set; } = KrkteRefMode.ExternalAfr;
+    public O2CalcMode O2Mode { get; set; } = O2CalcMode.Ratio;
     public bool IsSampling { get; set; }
 
     // 目標與穩定條件設定
     public double TargetAfr { get; set; } = 14.1;          // 目標 AFR (如 E10 可填 14.1, 純汽油 14.7)
-    public double TargetO2Trim { get; set; } = 1.000;      // O2 修正量目標 (預設 1.000，即 0% 修正)
+    public double TargetO2Trim { get; set; } = 1.000;      // O2 修正量目標 (比值預設 1.000 / 百分比預設 0.0)
     public double HoldTimeSec { get; set; } = 3.0;         // 穩定時間 (秒)
     public double RpmMaxJitter { get; set; } = 80.0;       // 穩定期間轉速最大允許波動 (±rpm)
     public double LoadMaxJitter { get; set; } = 2.0;       // 穩定期間負荷最大允許波動 (±%)
@@ -41,8 +49,9 @@ public sealed class KrkteAdvisorService
 
     public ObservableCollection<KrkteSamplePoint> RecordedPoints { get; } = new();
 
-    public string StatusText { get; private set; } = "待命中：設定目標與穩定時間後按「開始採樣計算」";
+    public string StatusText { get; private set; } = "待命中：設定目標與穩定時間後按「開始 / 暫停採樣」";
     public double LatestSuggestedKrkte { get; private set; }
+    public string LatestSuggestedDisplay { get; private set; } = "—";
     public double AverageSuggestedKrkte => RecordedPoints.Count > 0
         ? Math.Round(RecordedPoints.Average(p => p.SuggestedKrkte), 6)
         : LatestSuggestedKrkte;
@@ -52,6 +61,7 @@ public sealed class KrkteAdvisorService
         RecordedPoints.Clear();
         ResetBuffer();
         LatestSuggestedKrkte = 0;
+        LatestSuggestedDisplay = "—";
         StatusText = "已清除採樣紀錄";
     }
 
@@ -62,10 +72,26 @@ public sealed class KrkteAdvisorService
         _valCount = 0;
     }
 
-    /// <summary>
-    /// 每次輪詢週期呼叫 (dtSec = 0.2s)：檢查穩態維持時間 -> 達標後計算建議 KRKTE 並加入參考清單 (不自動寫入)。
-    /// </summary>
+    /// <summary>相容離線模擬器呼叫。</summary>
     public bool Tick(EcuState state, double currentKrkte, double measuredAfr, double dtSec = 0.2)
+    {
+        double sourceVal = Mode == KrkteRefMode.ExternalAfr ? measuredAfr : state.fr_w;
+        return Tick(state.nmot_w, state.rl_w, sourceVal, state.b_lr, state.B_sa, state.EngDa_tEng, currentKrkte, isNonScalar: false, dtSec: dtSec);
+    }
+
+    /// <summary>
+    /// 通用穩態積分計算 (不綁定特定 ECU 欄位；未設定之可選保護條件傳 null 即略過)。
+    /// </summary>
+    public bool Tick(
+        double rpm,
+        double loadVal,
+        double measuredSourceVal,
+        bool? isClosedLoopActive,
+        bool? isFuelCutActive,
+        double? coolantTempC,
+        double currentParamVal,
+        bool isNonScalar,
+        double dtSec = 0.2)
     {
         if (!IsSampling)
         {
@@ -73,22 +99,21 @@ public sealed class KrkteAdvisorService
             return false;
         }
 
-        if (state.B_sa || state.EngDa_tEng < 60.0)
+        if (isFuelCutActive == true || (coolantTempC.HasValue && coolantTempC.Value < 60.0))
         {
             ResetBuffer();
             StatusText = "暫停積分（斷油中或引擎水溫 < 60°C）";
             return false;
         }
 
-        if (Mode == KrkteRefMode.ClosedLoopO2 && !state.b_lr)
+        if (Mode == KrkteRefMode.ClosedLoopO2 && isClosedLoopActive == false)
         {
             ResetBuffer();
-            StatusText = "⏸ 目前為開迴路區域 (b_lr = False)，等待進入 O2 閉迴路...";
+            StatusText = "⏸ 目前為開迴路區域，等待進入 O2 閉迴路...";
             return false;
         }
 
-        double sampleVal = Mode == KrkteRefMode.ExternalAfr ? measuredAfr : state.fr_w;
-        if (Mode == KrkteRefMode.ExternalAfr && (sampleVal < 8.5 || sampleVal > 22.0))
+        if (Mode == KrkteRefMode.ExternalAfr && (measuredSourceVal < 8.5 || measuredSourceVal > 22.0))
         {
             ResetBuffer();
             StatusText = "等待外部 AFR 感測器數值就緒...";
@@ -96,17 +121,17 @@ public sealed class KrkteAdvisorService
         }
 
         if (_valCount == 0 ||
-            Math.Abs(state.nmot_w - _anchorRpm) > RpmMaxJitter ||
-            Math.Abs(state.rl_w - _anchorLoad) > LoadMaxJitter)
+            Math.Abs(rpm - _anchorRpm) > RpmMaxJitter ||
+            Math.Abs(loadVal - _anchorLoad) > LoadMaxJitter)
         {
-            _anchorRpm = state.nmot_w;
-            _anchorLoad = state.rl_w;
+            _anchorRpm = rpm;
+            _anchorLoad = loadVal;
             _elapsedSec = 0;
             _valSum = 0;
             _valCount = 0;
         }
 
-        _valSum += sampleVal;
+        _valSum += measuredSourceVal;
         _valCount++;
         _elapsedSec += dtSec;
 
@@ -118,9 +143,26 @@ public sealed class KrkteAdvisorService
 
         double avgMeasured = _valSum / _valCount;
         double targetRef = Mode == KrkteRefMode.ExternalAfr ? TargetAfr : TargetO2Trim;
-        double ratio = avgMeasured / Math.Max(0.001, targetRef);
-        double suggested = Math.Round(currentKrkte * ratio, 6);
-        LatestSuggestedKrkte = suggested;
+        double ratio;
+        double errPct;
+        if (Mode == KrkteRefMode.ClosedLoopO2 && O2Mode == O2CalcMode.Percentage)
+        {
+            errPct = avgMeasured - targetRef;
+            ratio = 1.0 + errPct / 100.0;
+        }
+        else
+        {
+            ratio = avgMeasured / Math.Max(0.001, targetRef);
+            errPct = (ratio - 1.0) * 100.0;
+        }
+
+        double suggestedVal = isNonScalar ? Math.Round(ratio, 4) : Math.Round(currentParamVal * ratio, 6);
+        string disp = isNonScalar
+            ? $"×{ratio:F4} ({errPct:+0.00;-0.00;0.00}%)"
+            : $"{suggestedVal:F6}";
+
+        LatestSuggestedKrkte = suggestedVal;
+        LatestSuggestedDisplay = disp;
 
         RecordedPoints.Insert(0, new KrkteSamplePoint(
             DateTime.Now.ToString("HH:mm:ss"),
@@ -128,11 +170,14 @@ public sealed class KrkteAdvisorService
             Math.Round(_anchorLoad, 1),
             Math.Round(avgMeasured, 3),
             Math.Round(targetRef, 3),
-            Math.Round((ratio - 1.0) * 100.0, 2),
-            suggested));
+            Math.Round(errPct, 2),
+            suggestedVal,
+            disp));
 
         ResetBuffer();
-        StatusText = $"🟢 採樣完成！建議 KRKTE = {suggested:F6}（偏差 {(ratio - 1.0) * 100.0:+0.00;-0.00;0.00}%），請參考下方數值手動填入";
+        StatusText = isNonScalar
+            ? $"🟢 採樣完成！建議倍率 ×{ratio:F4}（偏差 {errPct:+0.00;-0.00;0.00}%），請參考下方紀錄"
+            : $"🟢 採樣完成！建議數值 = {suggestedVal:F6}（偏差 {errPct:+0.00;-0.00;0.00}%），請參考下方數值手動填入";
         return true;
     }
 }

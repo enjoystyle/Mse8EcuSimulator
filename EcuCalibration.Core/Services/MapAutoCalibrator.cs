@@ -16,23 +16,33 @@ public enum CellCalState
 
 public enum FuelCalSourceMode
 {
-    ExternalAfr = 0,      // 使用外部寬域 AFR 感測器 vs 目標 Lambda MAP
-    ClosedLoopO2Trim = 1  // 使用 ECU 內部 O2 閉迴路 fr_w 穩態時間平均值 (僅在 b_lr == true 時執行)
+    ExternalAfr = 0,      // 使用外部寬域 AFR 感測器 vs 目標 Lambda
+    ClosedLoopO2Trim = 1  // 使用 ECU 內部 O2 閉迴路修正量
+}
+
+public enum TargetLambdaSourceMode
+{
+    LiveSignal = 0,       // 模式 1：ECU 即時計算輸出目標 Lambda 訊號 (預設)
+    MapTable2D = 1        // 模式 2：2D 目標 Lambda 表 (備援)
 }
 
 public sealed class AutoFuelConfig
 {
     public bool IsRunning { get; set; } = false;
     public FuelCalSourceMode SourceMode { get; set; } = FuelCalSourceMode.ExternalAfr;
+    public TargetLambdaSourceMode TargetLambdaMode { get; set; } = TargetLambdaSourceMode.LiveSignal;
 
-    // 1. 目標基礎油量 MAP 與 目標 Lambda MAP 名稱
+    // 1. 目標基礎油量 MAP 與 目標 Lambda 設定
     public string TargetFuelMapName { get; set; } = "KFRLSN";     // 預設油量表
-    public string TargetLambdaMapName { get; set; } = "KFLBTS";   // 預設目標 Lambda 表
+    public string TargetLambdaSignalName { get; set; } = "lamsol"; // 即時目標 Lambda 訊號
+    public string TargetLambdaMapName { get; set; } = "KFLBTS";   // 備援 2D 目標 Lambda 表
     public double StoichAfr { get; set; } = 14.7;                 // 化學計量比 (純汽油 14.7 / E10 14.1)
     public double FallbackTargetLambda { get; set; } = 1.0;       // 找不到 Lambda Map 時的預設目標 Lambda
 
-    // 2. 外部 AFR 通道名稱 (例如 ES415 接進來的寬域空燃比)
+    // 2. 外部 AFR / 誤差來源通道設定
     public string MeasuredAfrChannel { get; set; } = "AFR_NTK_415";
+    public O2CalcMode O2Mode { get; set; } = O2CalcMode.Ratio;
+    public double O2TargetRef { get; set; } = 1.000;
 
     // 3. 穩態進入條件 (格點鎖定窗口)
     public double RpmTolerance { get; set; } = 100.0;             // 轉速容許範圍 (±rpm)
@@ -111,9 +121,7 @@ public sealed class MapAutoCalibrator
         _afrSamples = 0;
     }
 
-    /// <summary>
-    /// 每次輪詢週期呼叫 (例如每 100~200ms)：檢查工況是否落入格點容許窗 -> 計時 -> 計算 AFR 誤差 -> 寫入 MAP。
-    /// </summary>
+    /// <summary>相容離線模擬器呼叫。</summary>
     public bool Step(
         EcuState state,
         double measuredAfr,
@@ -121,8 +129,27 @@ public sealed class MapAutoCalibrator
         out string? updatedMapName,
         IReadOnlyList<DaqChannelItem>? channels = null)
     {
+        double srcVal = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim ? state.fr_w : measuredAfr;
+        return Step(state.nmot_w, state.rl_w, srcVal, state.lamsol, state.b_lr, state.B_sa, state.EngDa_tEng, target, out updatedMapName, channels);
+    }
+
+    /// <summary>
+    /// 通用輪詢呼叫 (不綁定特定 ECU 欄位；未設定之可選保護條件傳 null 即略過)。
+    /// </summary>
+    public bool Step(
+        double axisXVal,
+        double axisYVal,
+        double measuredSourceVal,
+        double? liveTargetLambda,
+        bool? isClosedLoopActive,
+        bool? isFuelCutActive,
+        double? coolantTempC,
+        ICalibrationTarget target,
+        out string? updatedMapName,
+        IReadOnlyList<DaqChannelItem>? channels = null)
+    {
         updatedMapName = null;
-        CurrentMeasuredAfr = measuredAfr;
+        CurrentMeasuredAfr = measuredSourceVal;
 
         var fuelMeta = target.GetParameterMetadata(Config.TargetFuelMapName);
         if (fuelMeta == null || fuelMeta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
@@ -132,59 +159,65 @@ public sealed class MapAutoCalibrator
             return false;
         }
 
-        // 即時計算目前轉速/負荷所在的最近格點，方便介面隨時用藍框追蹤工況游標
-        double fuelYVal = IsThrottleAxis(fuelMeta.UnitY, fuelMeta.SharedAxisY) ? state.wdkba_w : state.rl_w;
-        int nearestCol = FindNearestAxisIndex(fuelMeta.AxisX, state.nmot_w, out double rpmDiff);
-        int nearestRow = FindNearestAxisIndex(fuelMeta.AxisY, fuelYVal, out double yDiff);
+        // 即時計算目前 X/Y 軸所在的最近格點，方便介面隨時用藍框追蹤工況游標
+        int nearestCol = FindNearestAxisIndex(fuelMeta.AxisX, axisXVal, out double xDiff);
+        int nearestRow = FindNearestAxisIndex(fuelMeta.AxisY, axisYVal, out double yDiff);
         CurrentCursorCell = (nearestRow, nearestCol);
 
         double gridX = nearestCol < fuelMeta.AxisX.Length ? fuelMeta.AxisX[nearestCol] : nearestCol;
         double gridY = nearestRow < fuelMeta.AxisY.Length ? fuelMeta.AxisY[nearestRow] : nearestRow;
         TickSegmentRecording(0.2, gridX, gridY, target, channels ?? Array.Empty<DaqChannelItem>());
 
-        // 1. 依據目標 Lambda MAP 換算當下目標 AFR
+        // 1. 依據目標 Lambda 模式換算當下目標 AFR (優先使用 ECU 即時計算目標 Lambda 訊號)
         double targetLambda = Config.FallbackTargetLambda;
-        var lamMeta = target.GetParameterMetadata(Config.TargetLambdaMapName);
-        if (lamMeta != null)
+        if (Config.TargetLambdaMode == TargetLambdaSourceMode.LiveSignal)
         {
-            double lamYVal = IsThrottleAxis(lamMeta.UnitY, lamMeta.SharedAxisY) ? state.wdkba_w : state.rl_w;
-            targetLambda = lamMeta.Lookup2D(state.nmot_w, lamYVal);
+            if (liveTargetLambda.HasValue && liveTargetLambda.Value > 0.3 && liveTargetLambda.Value < 3.0)
+                targetLambda = liveTargetLambda.Value;
+        }
+        else
+        {
+            var lamMeta = target.GetParameterMetadata(Config.TargetLambdaMapName);
+            if (lamMeta != null)
+                targetLambda = lamMeta.Lookup2D(axisXVal, axisYVal);
         }
         CurrentTargetAfr = targetLambda * Config.StoichAfr;
-        CurrentErrorPct = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
-            ? (state.fr_w - 1.0) * 100.0
-            : ((measuredAfr / Math.Max(9.0, CurrentTargetAfr)) - 1.0) * 100.0;
+        CurrentErrorPct = ComputeErrorPct(measuredSourceVal, CurrentTargetAfr);
 
         if (!Config.IsRunning)
         {
             StatusBanner = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
-                ? $"待命中 [O2 fr_w] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | fr_w={state.fr_w:F4} (b_lr={state.b_lr})"
+                ? $"待命中 [內部 O2] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={measuredSourceVal:F3}"
                 : $"待命中 [外部AFR] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標 AFR: {CurrentTargetAfr:F2} (λ={targetLambda:F3})";
             return false;
         }
 
-        // 2. 依據來源模式進行安全與感測器有效範圍檢查
-        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+        // 2. 依據來源模式進行安全與感測器有效範圍檢查（未設定的可選保護條件為 null 時自動略過）
+        if (isFuelCutActive == true || (coolantTempC.HasValue && coolantTempC.Value < Config.MinEngineTempC))
         {
-            if (!state.b_lr || state.B_sa || state.EngDa_tEng < Config.MinEngineTempC)
-            {
-                ResetLockTimer();
-                StatusBanner = $"⏸ 非閉迴路區域 (b_lr={state.b_lr}) 或水溫不足，暫停修正";
-                return false;
-            }
-        }
-        else
-        {
-            if (state.B_sa || state.EngDa_tEng < Config.MinEngineTempC || measuredAfr < 8.5 || measuredAfr > 22.0)
-            {
-                ResetLockTimer();
-                StatusBanner = $"暫停採樣（斷油中 / 水溫 < {Config.MinEngineTempC:F0}°C / AFR 感測器未就緒）";
-                return false;
-            }
+            ResetLockTimer();
+            StatusBanner = $"暫停採樣（斷油中或水溫 < {Config.MinEngineTempC:F0}°C）";
+            return false;
         }
 
-        // 3. 檢查是否在設定的轉速與 TPS/負荷差異範圍內
-        if (rpmDiff > Config.RpmTolerance || yDiff > Config.TpsTolerancePct)
+        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+        {
+            if (isClosedLoopActive == false)
+            {
+                ResetLockTimer();
+                StatusBanner = "⏸ 非閉迴路區域，暫停修正";
+                return false;
+            }
+        }
+        else if (measuredSourceVal < 8.5 || measuredSourceVal > 22.0)
+        {
+            ResetLockTimer();
+            StatusBanner = "暫停採樣（AFR 感測器未就緒）";
+            return false;
+        }
+
+        // 3. 檢查是否在設定的 X/Y 軸容許範圍內
+        if (xDiff > Config.RpmTolerance || yDiff > Config.TpsTolerancePct)
         {
             if (_lockedRow >= 0 && _lockedCol >= 0 &&
                 GetCellState(fuelMeta.Name, _lockedRow, _lockedCol) != CellCalState.Completed)
@@ -192,7 +225,7 @@ public sealed class MapAutoCalibrator
                 _cellStates.Remove((fuelMeta.Name, _lockedRow, _lockedCol));
             }
             ResetLockTimer();
-            StatusBanner = $"搜尋格點中... 距最近格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] 差 ΔRPM={rpmDiff:F0}, ΔLoad/TPS={yDiff:F1}%";
+            StatusBanner = $"搜尋格點中... 距最近格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] 差 ΔX={xDiff:F1}, ΔY={yDiff:F1}";
             return false;
         }
 
@@ -211,18 +244,17 @@ public sealed class MapAutoCalibrator
             _afrSamples = 0;
         }
 
-        // 5. 累計穩態維持時間與 AFR / fr_w 樣本
+        // 5. 累計穩態維持時間與誤差樣本
         _holdTimerSec += 0.2;
         if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
         {
-            // 累計 fr_w 修正量 (例如 fr_w = 1.045 -> 誤差 +4.5%)
-            _afrSum += (state.fr_w - 1.0) * 100.0;
+            _afrSum += ComputeErrorPct(measuredSourceVal, CurrentTargetAfr);
             _afrSamples++;
             CurrentErrorPct = _afrSum / _afrSamples;
         }
         else
         {
-            _afrSum += measuredAfr;
+            _afrSum += measuredSourceVal;
             _afrSamples++;
             double avgAfr = _afrSum / _afrSamples;
             CurrentErrorPct = ((avgAfr / Math.Max(9.0, CurrentTargetAfr)) - 1.0) * 100.0;
@@ -527,17 +559,15 @@ public sealed class MapAutoCalibrator
         return changedCells;
     }
 
-    private static bool IsThrottleAxis(string? unitY, string? sharedAxisY)
+    private double ComputeErrorPct(double measuredSourceVal, double targetAfr)
     {
-        if (!string.IsNullOrWhiteSpace(unitY) &&
-            (unitY.Contains("dk", StringComparison.OrdinalIgnoreCase) || unitY.Contains("tps", StringComparison.OrdinalIgnoreCase)))
-            return true;
-
-        if (!string.IsNullOrWhiteSpace(sharedAxisY) &&
-            (sharedAxisY.Contains("wdk", StringComparison.OrdinalIgnoreCase) || sharedAxisY.Contains("tps", StringComparison.OrdinalIgnoreCase)))
-            return true;
-
-        return false;
+        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+        {
+            return Config.O2Mode == O2CalcMode.Percentage
+                ? measuredSourceVal - Config.O2TargetRef
+                : ((measuredSourceVal / Math.Max(0.001, Config.O2TargetRef)) - 1.0) * 100.0;
+        }
+        return ((measuredSourceVal / Math.Max(9.0, targetAfr)) - 1.0) * 100.0;
     }
 
     private static int FindNearestAxisIndex(double[] axis, double value, out double absDiff)

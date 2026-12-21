@@ -176,6 +176,7 @@
 
                         <DockPanel Grid.Row="0" Margin="0,0,0,6">
                             <Button DockPanel.Dock="Right" Content="📤 匯出說明" Command="{Binding ExportParameterDictionaryCsvCommand}" ToolTip="匯出目前標定參數與量測訊號的中英文說明清單 (CSV)" Padding="6,2" Margin="4,0,0,0" Background="#DCFCE7" FontSize="11"/>
+                            <Button DockPanel.Dock="Right" Content="✏ 編輯字典" Command="{Binding OpenChineseDictEditorCommand}" ToolTip="管理多本中文字典並編輯變數中文說明" Padding="6,2" Margin="4,0,0,0" Background="#E0F2FE" FontSize="11"/>
                             <Button DockPanel.Dock="Right" Content="📖 匯入中文字典" Command="{Binding ImportChineseDictionaryCommand}" ToolTip="匯入 JSON 格式 {&quot;變數名&quot;:&quot;中文說明&quot;} 字典" Padding="6,2" Margin="6,0,0,0" Background="#FEF3C7" FontSize="11"/>
                             <TextBlock Text="搜尋參數：" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBox Text="{Binding ParameterSearchText, UpdateSourceTrigger=PropertyChanged}" Padding="4,2"/>
@@ -350,32 +351,58 @@
                         </Border>
 
                         <!-- 2. 模式切換、目標值與穩定時間設定 -->
-                        <GroupBox Grid.Row="1" Header="燃料/噴嘴變更當量比換算設定 (KRKTE 計算輔助)" Padding="6" Margin="0,0,0,6">
+                        <GroupBox Grid.Row="1" Header="燃料/噴嘴變更當量比換算設定" Padding="6" Margin="0,0,0,6">
                             <StackPanel>
-                                <DockPanel Margin="0,2,0,4">
-                                    <TextBlock Text="參考修正來源：" Width="105" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                                    <ComboBox SelectedIndex="{Binding KrkteModeIndex}" Padding="4,2">
-                                        <ComboBoxItem Content="1. 外部寬域 AFR 感測器 (實測 AFR vs 目標 AFR)"/>
-                                        <ComboBoxItem Content="2. ECU 內部 O2 閉迴路 (fr_w 均值 vs O2 修正量目標)"/>
-                                    </ComboBox>
-                                </DockPanel>
+                                <UniformGrid Columns="2" Margin="0,0,0,3">
+                                    <DockPanel Margin="0,2,6,2">
+                                        <TextBlock Text="參考修正來源：" Width="95" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        <ComboBox SelectedIndex="{Binding KrkteModeIndex}" Padding="4,2">
+                                            <ComboBoxItem Content="外部寬域 AFR"/>
+                                            <ComboBoxItem Content="內部 O2 閉迴路"/>
+                                        </ComboBox>
+                                    </DockPanel>
+                                    <DockPanel Margin="6,2,0,2" IsEnabled="{Binding IsKrkteO2Mode}">
+                                        <TextBlock Text="O2 計算模式：" Width="95" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        <ComboBox SelectedIndex="{Binding KrkteO2CalcModeIndex}" Padding="4,2">
+                                            <ComboBoxItem Content="比值類 (如 1.00 / 0.95 / 1.03)"/>
+                                            <ComboBoxItem Content="百分比 % 類 (如 0 / -5 / 3)"/>
+                                        </ComboBox>
+                                    </DockPanel>
+                                </UniformGrid>
 
                                 <UniformGrid Columns="2">
                                     <DockPanel Margin="0,2,6,2">
-                                        <TextBlock Text="目標 AFR (如 14.1):" Width="115" VerticalAlignment="Center"/>
+                                        <TextBlock Text="目標 AFR (如 14.1):" Width="110" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding KrkteTargetAfr}" FontFamily="Consolas" Padding="3,2"/>
                                     </DockPanel>
                                     <DockPanel Margin="6,2,0,2">
-                                        <TextBlock Text="O2 修正量目標:" Width="115" VerticalAlignment="Center" ToolTip="預設 1.000 (代表希望閉迴路修正歸零)"/>
+                                        <TextBlock Text="O2 修正量目標:" Width="110" VerticalAlignment="Center" ToolTip="比值類預設 1.000；百分比 % 類預設 0.0"/>
                                         <TextBox Text="{Binding KrkteTargetO2Trim}" FontFamily="Consolas" Padding="3,2"/>
                                     </DockPanel>
                                     <DockPanel Margin="0,2,6,2">
-                                        <TextBlock Text="穩態維持時間 (秒):" Width="115" VerticalAlignment="Center"/>
+                                        <TextBlock Text="穩態維持時間 (秒):" Width="110" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding KrkteHoldTimeSec}" FontFamily="Consolas" Padding="3,2"/>
                                     </DockPanel>
                                     <DockPanel Margin="6,2,0,2">
-                                        <TextBlock Text="目前 DCM KRKTE:" Width="115" VerticalAlignment="Center"/>
-                                        <TextBox Text="{Binding CurrentKrkteValue, StringFormat=F6}" IsReadOnly="True" Background="#F1F5F9" FontFamily="Consolas" Padding="3,2"/>
+                                        <TextBlock Text="噴嘴係數:" Width="66" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                        <TextBox Text="{Binding CurrentKrkteDisplay}" Width="112" DockPanel.Dock="Right" IsReadOnly="True" Background="#F1F5F9" FontFamily="Consolas" FontSize="11" Padding="3,2" Margin="4,0,0,0"/>
+                                        <ComboBox ItemsSource="{Binding FilteredParameters}" SelectedValue="{Binding KrkteParamName}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding KrkteParamName, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,2,6,2">
+                                        <TextBlock Text="轉速來源變數:" Width="110" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding KrkteRpmChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding KrkteRpmChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="6,2,0,2">
+                                        <TextBlock Text="負荷來源變數:" Width="110" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding KrkteLoadChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding KrkteLoadChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,2,6,2" IsEnabled="{Binding IsKrkteO2Mode}">
+                                        <TextBlock Text="O2 修正變數:" Width="110" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding KrkteO2TrimChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding KrkteO2TrimChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="3,2"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="6,2,0,2" IsEnabled="{Binding IsKrkteO2Mode}">
+                                        <TextBlock Text="閉迴路旗標變數:" Width="110" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding KrkteClosedLoopFlagChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding KrkteClosedLoopFlagChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="3,2"/>
                                     </DockPanel>
                                 </UniformGrid>
                             </StackPanel>
@@ -390,7 +417,7 @@
                                 </StackPanel>
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="最新穩態建議 KRKTE：" VerticalAlignment="Center" FontSize="12"/>
+                                        <TextBlock Text="最新穩態建議：" VerticalAlignment="Center" FontSize="12"/>
                                         <TextBlock Text="{Binding SuggestedKrkteDisplay}" FontFamily="Consolas" FontSize="16" FontWeight="Bold" Foreground="#1D4ED8"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
@@ -416,7 +443,7 @@
                                 <DataGridTextColumn Header="實測均值" Binding="{Binding MeasuredValue}" Width="72"/>
                                 <DataGridTextColumn Header="目標值" Binding="{Binding TargetValue}" Width="65"/>
                                 <DataGridTextColumn Header="偏差(%)" Binding="{Binding RatioPct, StringFormat=+0.00;-0.00;0.00}" Width="68"/>
-                                <DataGridTextColumn Header="建議 KRKTE" Binding="{Binding SuggestedKrkte, StringFormat=F6}" Width="*"/>
+                                <DataGridTextColumn Header="建議數值/倍率" Binding="{Binding SuggestedDisplay}" Width="*"/>
                             </DataGrid.Columns>
                         </DataGrid>
                     </Grid>
@@ -433,27 +460,43 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <!-- 0. ECU 閉迴路溫度門檻快速開關與誤差來源切換 -->
+                        <!-- 0. ECU 閉迴路溫度門檻快速開關與兩段式誤差來源切換 -->
                         <Border Grid.Row="0" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,5">
-                            <DockPanel LastChildFill="False">
-                                <WrapPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                            <StackPanel>
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,3">
                                     <TextBlock Text="閉迴路溫度門檻:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <TextBox Text="{Binding O2ClosedLoopTempParam}" Width="135" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                    <ComboBox ItemsSource="{Binding FilteredParameters}" SelectedValue="{Binding O2ClosedLoopTempParam}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding O2ClosedLoopTempParam, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="150" FontFamily="Consolas" Padding="3,1" Margin="0,0,4,0"/>
+                                    <TextBlock Text="{Binding O2TempCurrentValueDisplay}" VerticalAlignment="Center" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,0,8,0" FontSize="11"/>
                                     <TextBlock Text="開迴路強制溫度(°C):" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
                                     <TextBox Text="{Binding O2ForceOpenLoopTempC}" Width="46" FontFamily="Consolas" Padding="3,1" Margin="0,0,8,0"/>
-                                    <CheckBox Content="啟用 O2 閉迴路 (取消則寫入上述溫度強制開迴路)"
-                                              IsChecked="{Binding IsEcuO2ClosedLoopEnabled}"
-                                              Command="{Binding ToggleEcuO2ClosedLoopCommand}"
+                                    <CheckBox Content="啟用"
+                                              IsChecked="{Binding EnableO2TempOverride}"
+                                              Command="{Binding ToggleO2TempOverrideCommand}"
+                                              ToolTip="勾選時才寫入強制開迴路溫度並備份原值；取消勾選時還原原值"
                                               FontWeight="Bold" VerticalAlignment="Center" FontSize="11"/>
                                 </WrapPanel>
-                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
-                                    <TextBlock Text="誤差來源:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="128" FontSize="11" Padding="4,1">
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="誤差類型:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="115" FontSize="11" Padding="4,1" Margin="0,0,6,0">
                                         <ComboBoxItem Content="外部寬域 AFR"/>
-                                        <ComboBoxItem Content="內部 O2 閉迴路 fr_w"/>
+                                        <ComboBoxItem Content="內部 O2 閉迴路"/>
                                     </ComboBox>
-                                </StackPanel>
-                            </DockPanel>
+                                    <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelErrorSourceChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelErrorSourceChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="140" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelAfrMode, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="Stoich:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                        <TextBox Text="{Binding AutoFuelStoichAfr}" Width="46" FontFamily="Consolas" Padding="3,1"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelO2Mode, Converter={StaticResource BoolToVis}}">
+                                        <ComboBox SelectedIndex="{Binding AutoFuelO2CalcModeIndex}" Width="88" FontSize="11" Padding="3,1" Margin="0,0,4,0">
+                                            <ComboBoxItem Content="比值類"/>
+                                            <ComboBoxItem Content="百分比 %"/>
+                                        </ComboBox>
+                                        <TextBlock Text="基準:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                        <TextBox Text="{Binding AutoFuelO2TargetRef}" Width="46" FontFamily="Consolas" Padding="3,1"/>
+                                    </StackPanel>
+                                </WrapPanel>
+                            </StackPanel>
                         </Border>
 
                         <!-- 1. 狀態與即時 AFR 顯示列 -->
@@ -470,43 +513,71 @@
                         <!-- 2. 目標表與正負獨立死區邊界設定 -->
                         <GroupBox Grid.Row="2" Header="目標 MAP 與邊界條件設定" Padding="5" Margin="0,0,0,5">
                             <StackPanel>
-                                <UniformGrid Columns="4" Margin="0,0,0,3">
+                                <UniformGrid Columns="3" Margin="0,0,0,3">
                                     <DockPanel Margin="0,1,4,1">
                                         <TextBlock Text="油量表:" Width="48" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelTargetMapName, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
-                                        <TextBlock Text="λ 目標表:" Width="56" VerticalAlignment="Center"/>
-                                        <TextBox Text="{Binding AutoFuelLambdaMapName}" FontFamily="Consolas" Padding="2,1"/>
-                                    </DockPanel>
-                                    <DockPanel Margin="2,1,4,1">
-                                        <TextBlock Text="AFR通道:" Width="56" VerticalAlignment="Center"/>
-                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelAfrChannelName}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelAfrChannelName, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Padding="2,1"/>
+                                        <TextBlock Text="目標λ模式:" Width="62" VerticalAlignment="Center"/>
+                                        <ComboBox SelectedIndex="{Binding AutoFuelTargetLambdaModeIndex}" FontSize="11" Padding="3,1">
+                                            <ComboBoxItem Content="ECU 即時訊號"/>
+                                            <ComboBoxItem Content="2D 目標表"/>
+                                        </ComboBox>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,0,1">
-                                        <TextBlock Text="Stoich:" Width="44" VerticalAlignment="Center"/>
-                                        <TextBox Text="{Binding AutoFuelStoichAfr}" FontFamily="Consolas" Padding="2,1"/>
+                                        <TextBlock Text="目標λ來源:" Width="62" VerticalAlignment="Center"/>
+                                        <Grid>
+                                            <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelTargetLambdaSignalName}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelTargetLambdaSignalName, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1" Visibility="{Binding IsAutoFuelLiveLambdaMode, Converter={StaticResource BoolToVis}}"/>
+                                            <TextBox Text="{Binding AutoFuelLambdaMapName}" FontFamily="Consolas" Padding="2,1" Visibility="{Binding IsAutoFuelTableLambdaMode, Converter={StaticResource BoolToVis}}"/>
+                                        </Grid>
                                     </DockPanel>
                                 </UniformGrid>
 
+                                <DockPanel Margin="0,1,0,3">
+                                    <Button DockPanel.Dock="Right" Content="⇄ X/Y 對調" Command="{Binding SwapAutoFuelAxesCommand}" Padding="6,1" Margin="4,0,0,0" Background="#E0F2FE" FontSize="11" ToolTip="互換 X / Y 軸來源變數與容許差"/>
+                                    <UniformGrid Columns="4">
+                                        <DockPanel Margin="0,1,4,1">
+                                            <TextBlock Text="X軸變數:" Width="52" VerticalAlignment="Center"/>
+                                            <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelRpmChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelRpmChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="2,1,4,1">
+                                            <TextBlock Text="X容許±:" Width="48" VerticalAlignment="Center"/>
+                                            <TextBox Text="{Binding AutoFuelRpmTol}" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="2,1,4,1">
+                                            <TextBlock Text="Y軸變數:" Width="52" VerticalAlignment="Center"/>
+                                            <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelLoadChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelLoadChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="2,1,0,1">
+                                            <TextBlock Text="Y容許±:" Width="48" VerticalAlignment="Center"/>
+                                            <TextBox Text="{Binding AutoFuelTpsTol}" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                    </UniformGrid>
+                                </DockPanel>
+
                                 <UniformGrid Columns="4">
                                     <DockPanel Margin="0,1,4,1">
-                                        <TextBlock Text="RPM容許±:" Width="64" VerticalAlignment="Center"/>
-                                        <TextBox Text="{Binding AutoFuelRpmTol}" FontFamily="Consolas" Padding="2,1"/>
+                                        <TextBlock Text="斷油旗標:" Width="56" VerticalAlignment="Center" ToolTip="選用保護條件，留空則略過檢查"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelFuelCutChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelFuelCutChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
-                                        <TextBlock Text="負荷容許±:" Width="66" VerticalAlignment="Center"/>
-                                        <TextBox Text="{Binding AutoFuelTpsTol}" FontFamily="Consolas" Padding="2,1"/>
+                                        <TextBlock Text="水溫變數:" Width="56" VerticalAlignment="Center" ToolTip="選用保護條件，留空則略過檢查"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelTempChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelTempChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="最低水溫(°C):" Width="74" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding AutoFuelMinTempC}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
                                         <TextBlock Text="穩態秒數:" Width="58" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelHoldSec}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
-                                    <DockPanel Margin="2,1,0,1">
+                                    <DockPanel Margin="0,2,4,1">
                                         <TextBlock Text="單步上限%:" Width="66" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelMaxStepPct}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
-                                    <DockPanel Margin="0,2,4,1">
+                                    <DockPanel Margin="2,2,4,1">
                                         <TextBlock Text="死區 +上限(%):" Width="82" VerticalAlignment="Center" Foreground="#B45309" FontWeight="SemiBold"/>
                                         <TextBox Text="{Binding AutoFuelPosDeadbandPct}" FontFamily="Consolas" Padding="2,1" ToolTip="偏稀正誤差容許上限，例如 +1.5"/>
                                     </DockPanel>
@@ -514,11 +585,11 @@
                                         <TextBlock Text="死區 -下限(%):" Width="82" VerticalAlignment="Center" Foreground="#0369A1" FontWeight="SemiBold"/>
                                         <TextBox Text="{Binding AutoFuelNegDeadbandPct}" FontFamily="Consolas" Padding="2,1" ToolTip="偏濃負誤差容許下限，例如 -1.5 或 -2.0"/>
                                     </DockPanel>
-                                    <DockPanel Margin="2,2,4,1">
+                                    <DockPanel Margin="2,2,0,1">
                                         <TextBlock Text="異常過濾±%:" Width="74" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelMaxErrPct}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
-                                    <DockPanel Margin="2,2,0,1">
+                                    <DockPanel Margin="0,2,4,1">
                                         <TextBlock Text="學習增益:" Width="58" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelGain}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
@@ -619,6 +690,237 @@
                                 </Style>
                             </DataGrid.CellStyle>
                         </DataGrid>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="定速多點標定">
+                    <Grid Margin="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="175"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 0. 狀態與即時數值列 -->
+                        <Border Grid.Row="0" Background="#FEF3C7" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="4" Padding="7,4" Margin="0,0,0,5">
+                            <StackPanel>
+                                <TextBlock Text="{Binding SteadyStatusBanner}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding SteadyLiveReadout}" FontFamily="Consolas" FontSize="11" Foreground="#1E293B" Margin="0,2,0,0"/>
+                                <TextBlock Text="⚠️ 目前強制開迴路啟用中，O2 修正將無作用"
+                                           Visibility="{Binding IsSteadyO2ForceOpenLoopWarningVisible, Converter={StaticResource BoolToVis}}"
+                                           Foreground="#DC2626" FontWeight="Bold" FontSize="11.5" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 1. 通用設定區 -->
+                        <GroupBox Grid.Row="1" Header="定速多點標定設定（動力計 / 坡度共用格點聯立求解）" Padding="5" Margin="0,0,0,5">
+                            <StackPanel>
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                                    <TextBlock Text="閉迴路溫度門檻:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox ItemsSource="{Binding FilteredParameters}" SelectedValue="{Binding O2ClosedLoopTempParam}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding O2ClosedLoopTempParam, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="150" FontFamily="Consolas" Padding="3,1" Margin="0,0,4,0"/>
+                                    <TextBlock Text="{Binding O2TempCurrentValueDisplay}" VerticalAlignment="Center" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,0,8,0" FontSize="11"/>
+                                    <TextBlock Text="開迴路強制溫度(°C):" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <TextBox Text="{Binding O2ForceOpenLoopTempC}" Width="46" FontFamily="Consolas" Padding="3,1" Margin="0,0,8,0"/>
+                                    <CheckBox Content="啟用"
+                                              IsChecked="{Binding EnableO2TempOverride}"
+                                              Command="{Binding ToggleO2TempOverrideCommand}"
+                                              ToolTip="勾選時才寫入強制開迴路溫度並備份原值；取消勾選時還原原值"
+                                              FontWeight="Bold" VerticalAlignment="Center" FontSize="11"/>
+                                </WrapPanel>
+                                <DockPanel Margin="0,0,0,3">
+                                    <Button DockPanel.Dock="Right" Content="⇄ X/Y 對調" Command="{Binding SwapSteadyAxesCommand}" Padding="6,1" Margin="4,0,0,0" Background="#E0F2FE" FontSize="11"/>
+                                    <UniformGrid Columns="3">
+                                        <DockPanel Margin="0,1,4,1">
+                                            <TextBlock Text="目標 MAP:" Width="58" VerticalAlignment="Center"/>
+                                            <TextBox Text="{Binding SteadyTargetMapName, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="2,1,4,1">
+                                            <TextBlock Text="X軸變數:" Width="52" VerticalAlignment="Center"/>
+                                            <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyXChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyXChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                        <DockPanel Margin="2,1,0,1">
+                                            <TextBlock Text="Y軸變數:" Width="52" VerticalAlignment="Center"/>
+                                            <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyYChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyYChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                        </DockPanel>
+                                    </UniformGrid>
+                                </DockPanel>
+
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,3">
+                                    <TextBlock Text="誤差類型:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox SelectedIndex="{Binding SteadyErrorSourceModeIndex}" Width="118" FontSize="11" Padding="3,1" Margin="0,0,6,0">
+                                        <ComboBoxItem Content="外部寬域感測器"/>
+                                        <ComboBoxItem Content="內部 O2 閉迴路"/>
+                                    </ComboBox>
+                                    <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyErrorChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyErrorChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="125" FontFamily="Consolas" Padding="2,1" Margin="0,0,6,0"/>
+
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadyAfrMode, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="單位:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox SelectedIndex="{Binding SteadyWidebandUnitIndex}" Width="72" FontSize="11" Padding="3,1" Margin="0,0,4,0">
+                                            <ComboBoxItem Content="AFR"/>
+                                            <ComboBoxItem Content="Lambda"/>
+                                        </ComboBox>
+                                        <TextBlock Text="目標λ:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox SelectedIndex="{Binding SteadyTargetLambdaModeIndex}" Width="96" FontSize="11" Padding="3,1" Margin="0,0,4,0">
+                                            <ComboBoxItem Content="ECU 即時訊號"/>
+                                            <ComboBoxItem Content="2D 目標表"/>
+                                        </ComboBox>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyTargetLambdaSignal}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyTargetLambdaSignal, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="92" FontFamily="Consolas" Padding="2,1" Margin="0,0,4,0" Visibility="{Binding IsSteadyLiveLambdaMode, Converter={StaticResource BoolToVis}}"/>
+                                        <TextBox Text="{Binding SteadyTargetLambdaMap}" Width="92" FontFamily="Consolas" Padding="2,1" Margin="0,0,4,0" Visibility="{Binding IsSteadyTableLambdaMode, Converter={StaticResource BoolToVis}}"/>
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadyStoichVisible, Converter={StaticResource BoolToVis}}">
+                                            <TextBlock Text="Stoich:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                            <TextBox Text="{Binding SteadyStoichAfr}" Width="42" FontFamily="Consolas" Padding="2,1"/>
+                                        </StackPanel>
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsSteadyO2Mode, Converter={StaticResource BoolToVis}}">
+                                        <ComboBox SelectedIndex="{Binding SteadyO2CalcModeIndex}" Width="84" FontSize="11" Padding="3,1" Margin="0,0,4,0">
+                                            <ComboBoxItem Content="比值類"/>
+                                            <ComboBoxItem Content="百分比 %"/>
+                                        </ComboBox>
+                                        <TextBlock Text="基準:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <TextBox Text="{Binding SteadyO2TargetRef}" Width="46" FontFamily="Consolas" Padding="2,1"/>
+                                    </StackPanel>
+
+                                    <TextBlock Text="目標下限(%):" VerticalAlignment="Center" Margin="6,0,3,0" FontSize="11"/>
+                                    <TextBox Text="{Binding SteadyTargetMinPct}" Width="44" FontFamily="Consolas" Padding="2,1"/>
+                                    <TextBlock Text="上限(%):" VerticalAlignment="Center" Margin="4,0,3,0" FontSize="11"/>
+                                    <TextBox Text="{Binding SteadyTargetMaxPct}" Width="44" FontFamily="Consolas" Padding="2,1"/>
+                                </WrapPanel>
+
+                                <UniformGrid Columns="4" Margin="0,1,0,2">
+                                    <DockPanel Margin="0,1,4,1">
+                                        <TextBlock Text="維持時間(s):" Width="66" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyHoldSec}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="X容許±:" Width="48" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyXTol}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="Y容許±:" Width="48" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyYTol}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
+                                        <TextBlock Text="阻尼 λ:" Width="48" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyLambda}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,1,4,1">
+                                        <TextBlock Text="斷油旗標:" Width="56" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyFuelCutChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyFuelCutChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="水溫變數:" Width="56" VerticalAlignment="Center"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding SteadyTempChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding SteadyTempChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,4,1">
+                                        <TextBlock Text="最低水溫:" Width="56" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyMinTempC}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,1,0,1">
+                                        <TextBlock Text="總修上限%:" Width="64" VerticalAlignment="Center"/>
+                                        <TextBox Text="{Binding SteadyMaxTotalTrimPct}" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                </UniformGrid>
+
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,0">
+                                    <TextBlock Text="標定模式:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11" FontWeight="SemiBold"/>
+                                    <ComboBox SelectedIndex="{Binding SteadyModeIndex}" Width="210" FontSize="11" Padding="3,1" Margin="0,0,8,0">
+                                        <ComboBoxItem Content="多點定速聯立求解（推薦）"/>
+                                        <ComboBoxItem Content="單點即時自動寫入"/>
+                                        <ComboBoxItem Content="手動逐點確認寫入"/>
+                                    </ComboBox>
+                                    <TextBlock Text="單點權重:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                    <ComboBox SelectedIndex="{Binding SteadySingleWeightRuleIndex}" Width="145" FontSize="11" Padding="3,1" Margin="0,0,6,0">
+                                        <ComboBoxItem Content="比例分配 (w*E*Gain)"/>
+                                        <ComboBoxItem Content="權重正規化投影 (w/Σw²)"/>
+                                    </ComboBox>
+                                    <TextBlock Text="單步上限%:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                    <TextBox Text="{Binding SteadyMaxStepPct}" Width="40" FontFamily="Consolas" Padding="2,1"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </GroupBox>
+
+                        <!-- 2. 操作按鈕列 -->
+                        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,5">
+                            <Button Content="📌 記錄當前穩態點" Command="{Binding RecordCurrentSteadyPointCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
+                            <Button Content="🔄 自動偵測穩態記錄" Command="{Binding ToggleAutoSteadyRecordCommand}" Padding="7,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
+                            <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedSteadyRecordCommand}" Padding="6,4" Margin="0,0,4,2" Background="#FEE2E2"/>
+                            <Button Content="↺ 清空清單" Command="{Binding ClearSteadyRecordsCommand}" Padding="6,4" Margin="0,0,4,2"/>
+                            <Button Content="🧮 聯立計算並預覽" Command="{Binding SolveSteadyLeastSquaresCommand}" Padding="7,4" Margin="0,0,4,2" Background="#E0F2FE" FontWeight="Bold"/>
+                            <Button Content="✔ 套用建議至 MAP" Command="{Binding ApplySteadyDeltaToMapCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="Bold"/>
+                            <Button Content="✔ 寫入選取單點" Command="{Binding ApplySelectedSteadyPointCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,4" Margin="0,0,4,2"/>
+                            <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
+                            <Button Content="↪" Command="{Binding RedoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="重做 (Ctrl+Y)" Padding="5,4" Margin="0,0,0,2"/>
+                        </WrapPanel>
+
+                        <!-- 3. 定速紀錄清單 -->
+                        <DataGrid Grid.Row="3"
+                                  ItemsSource="{Binding SteadyRecords}"
+                                  SelectedItem="{Binding SelectedSteadyRecord, Mode=TwoWay}"
+                                  AutoGenerateColumns="False"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  FontFamily="Consolas"
+                                  FontSize="11"
+                                  Margin="0,0,0,5">
+                            <DataGrid.RowStyle>
+                                <Style TargetType="DataGridRow">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsInTargetBand}" Value="True">
+                                            <Setter Property="Background" Value="#DCFCE7"/>
+                                            <Setter Property="Foreground" Value="#166534"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsInTargetBand}" Value="False">
+                                            <Setter Property="Background" Value="#FFFBEB"/>
+                                            <Setter Property="Foreground" Value="#92400E"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.RowStyle>
+                            <DataGrid.Columns>
+                                <DataGridCheckBoxColumn Header="勾選" Binding="{Binding IsEnabled, UpdateSourceTrigger=PropertyChanged}" Width="42"/>
+                                <DataGridTextColumn Header="狀態" Binding="{Binding TargetBandStatusText}" IsReadOnly="True" Width="64"/>
+                                <DataGridTextColumn Header="時間" Binding="{Binding Timestamp}" IsReadOnly="True" Width="62"/>
+                                <DataGridTextColumn Header="X軸" Binding="{Binding X}" IsReadOnly="True" Width="64"/>
+                                <DataGridTextColumn Header="Y軸" Binding="{Binding Y}" IsReadOnly="True" Width="58"/>
+                                <DataGridTextColumn Header="誤差%" Binding="{Binding ErrorPct, StringFormat=+0.00;-0.00;0.00}" IsReadOnly="True" Width="62"/>
+                                <DataGridTextColumn Header="預估殘差%" Binding="{Binding PredictedResidualDisplay}" IsReadOnly="True" Width="72"/>
+                                <DataGridTextColumn Header="主要鄰格權重" Binding="{Binding NeighborsSummary}" IsReadOnly="True" Width="*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <!-- 4. 下方 2D MAP 預覽切換列 -->
+                        <DockPanel Grid.Row="4" Margin="0,0,0,4">
+                            <TextBlock Text="2D MAP 預覽檢視：" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                            <ComboBox SelectedIndex="{Binding SteadyMapPreviewModeIndex}" Width="160" Padding="4,2" FontSize="11">
+                                <ComboBoxItem Content="建議修正 %"/>
+                                <ComboBoxItem Content="累積權重"/>
+                                <ComboBoxItem Content="套用後預估數值"/>
+                            </ComboBox>
+                        </DockPanel>
+
+                        <!-- 5. 下方 2D MAP 預覽區 -->
+                        <DataGrid x:Name="SteadyPreviewDataGrid"
+                                  Grid.Row="5"
+                                  ItemsSource="{Binding SteadyMapPreviewView}"
+                                  AutoGenerateColumns="True"
+                                  AutoGeneratingColumn="OnSteadyPreviewGeneratingColumn"
+                                  IsReadOnly="True"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  CanUserSortColumns="False"
+                                  SelectionUnit="Cell"
+                                  EnableRowVirtualization="True"
+                                  EnableColumnVirtualization="True"
+                                  VirtualizingPanel.IsVirtualizing="True"
+                                  VirtualizingPanel.VirtualizationMode="Recycling"
+                                  ColumnWidth="{Binding MapGridColumnWidth}"
+                                  FontFamily="Consolas"
+                                  FontSize="{Binding MapGridFontSize}"/>
                     </Grid>
                 </TabItem>
             </TabControl>

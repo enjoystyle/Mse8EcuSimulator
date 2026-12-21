@@ -296,6 +296,15 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         }
     }
 
+    private void OnSteadyPreviewGeneratingColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e)
+    {
+        if (SteadyPreviewDataGrid.ItemsSource is DataView dv && dv.Table != null && dv.Table.Columns.Contains(e.PropertyName))
+        {
+            e.Column.Header = dv.Table.Columns[e.PropertyName]!.Caption;
+            e.Column.IsReadOnly = true;
+        }
+    }
+
     private void OnAutoFuelGeneratingColumn(object? sender, DataGridAutoGeneratingColumnEventArgs e)
     {
         if (AutoFuelDataGrid.ItemsSource is DataView dv && dv.Table != null && dv.Table.Columns.Contains(e.PropertyName))

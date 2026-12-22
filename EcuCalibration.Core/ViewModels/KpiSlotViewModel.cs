@@ -58,7 +58,20 @@ public sealed partial class KpiSlotViewModel : ObservableObject
 
     private int _matchCount;
     private bool _isSyncingText;
+    private bool _isSelectingItem;
     public bool SuspendFilterRefresh { get; set; }
+
+    public void ResetFilterAfterDropDownClosed()
+    {
+        if (!string.IsNullOrEmpty(SearchText))
+        {
+            _isSyncingText = true;
+            SearchText = string.Empty;
+            _isSyncingText = false;
+        }
+        _matchCount = 0;
+        AvailableOptionsView.Refresh();
+    }
 
     public void SetOptionsFast(IList sharedList)
     {
@@ -79,7 +92,7 @@ public sealed partial class KpiSlotViewModel : ObservableObject
 
     partial void OnSearchTextChanged(string value)
     {
-        if (_isSyncingText) return;
+        if (_isSyncingText || _isSelectingItem) return;
         _matchCount = 0;
         AvailableOptionsView.Refresh();
     }
@@ -146,21 +159,28 @@ public sealed partial class KpiSlotViewModel : ObservableObject
 
     partial void OnSelectedChannelNameChanged(string value)
     {
+        // 避免 ComboBox 選取同步空窗期將 null 誤蓋回 (不使用)
+        if (value == null)
+            return;
+
         UpdateSelectedDisplayLabel(value);
-
-        if (!string.IsNullOrEmpty(SearchText))
-        {
-            _isSyncingText = true;
-            SearchText = string.Empty;
-            _isSyncingText = false;
-        }
-
-        if (!SuspendFilterRefresh)
-        {
-            _matchCount = 0;
-            AvailableOptionsView.Refresh();
-        }
         Refresh();
+    }
+
+    public void ApplySelectionSafe(string? channelName)
+    {
+        if (string.IsNullOrWhiteSpace(channelName))
+            return;
+
+        _isSelectingItem = true;
+        try
+        {
+            SelectedChannelName = channelName;
+        }
+        finally
+        {
+            _isSelectingItem = false;
+        }
     }
 
     public void Refresh()

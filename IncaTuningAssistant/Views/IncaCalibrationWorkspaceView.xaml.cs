@@ -18,6 +18,8 @@ public partial class IncaCalibrationWorkspaceView : UserControl
     private WorkstationViewModel? _vm;
     private readonly List<IYAxis> _extraDaqYAxes = new();
     private MapCurvePreviewWindow? _previewWindow;
+    private bool _isScopePanelExpanded;
+    private double _lastScopeTimeSec;
 
     public IncaCalibrationWorkspaceView()
     {
@@ -51,11 +53,63 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void KpiSearchBox_PreviewMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (sender is TextBox tb && !tb.IsKeyboardFocusWithin)
+        if (sender is TextBox tb && !tb.IsKeyboardFocused)
         {
             tb.Focus();
             tb.SelectAll();
             e.Handled = true;
+        }
+    }
+
+    private void KpiComboBox_DropDownOpened(object? sender, EventArgs e)
+    {
+        if (sender is not ComboBox cb) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (cb.Template?.FindName("PART_SearchBox", cb) is TextBox tb)
+            {
+                tb.Focus();
+                tb.CaretIndex = tb.Text?.Length ?? 0;
+            }
+        }), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private void KpiComboBox_DropDownClosed(object? sender, EventArgs e)
+    {
+        if (sender is not ComboBox cb || cb.DataContext is not KpiSlotViewModel slot) return;
+        string currentSelection = slot.SelectedChannelName;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            slot.ResetFilterAfterDropDownClosed();
+            if (!string.IsNullOrEmpty(currentSelection) && slot.SelectedChannelName != currentSelection)
+                slot.ApplySelectionSafe(currentSelection);
+        }), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void OnToggleScopePanelClick(object sender, RoutedEventArgs e)
+    {
+        _isScopePanelExpanded = !_isScopePanelExpanded;
+        if (_isScopePanelExpanded)
+        {
+            LeftPaneCol.Width = new GridLength(70, GridUnitType.Star);
+            SplitterCol.Width = new GridLength(5);
+            RightPaneCol.Width = new GridLength(30, GridUnitType.Star);
+            RightPaneCol.MinWidth = 260;
+            ScopeSplitter.Visibility = Visibility.Visible;
+            ScopePanelContent.Visibility = Visibility.Visible;
+            ScopePanelToggleText.Text = "▶ 收合";
+            if (_vm != null && _vm.IsScopeChartEnabled && _lastScopeTimeSec > 0)
+                RefreshDaqPlot(_lastScopeTimeSec);
+        }
+        else
+        {
+            LeftPaneCol.Width = new GridLength(1, GridUnitType.Star);
+            SplitterCol.Width = new GridLength(0);
+            RightPaneCol.MinWidth = 0;
+            RightPaneCol.Width = GridLength.Auto;
+            ScopeSplitter.Visibility = Visibility.Collapsed;
+            ScopePanelContent.Visibility = Visibility.Collapsed;
+            ScopePanelToggleText.Text = "◀ 展開波形圖";
         }
     }
 
@@ -98,7 +152,8 @@ public partial class IncaCalibrationWorkspaceView : UserControl
 
     private void OnChartPointReceived(SimulationSnapshot s)
     {
-        if (_vm == null || !_vm.IsIncaOnlineMode || !_vm.IsScopeChartEnabled) return;
+        _lastScopeTimeSec = s.TimeSec;
+        if (!_isScopePanelExpanded || _vm == null || !_vm.IsIncaOnlineMode || !_vm.IsScopeChartEnabled) return;
         RefreshDaqPlot(s.TimeSec);
     }
 

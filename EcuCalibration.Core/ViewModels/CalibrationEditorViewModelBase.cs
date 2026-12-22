@@ -227,6 +227,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _autoFuelFuelCutChannel = string.Empty;
     [ObservableProperty] private string _autoFuelTempChannel = string.Empty;
     [ObservableProperty] private double _autoFuelMinTempC = 65.0;
+    [ObservableProperty] private string _autoFuelTargetRefChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelCurrentCalcChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelSecondaryYChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelMapFuelOutputChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelTpsFuelOutputChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelBaroRefChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelDualTableDiffDisplay = string.Empty;
+    [ObservableProperty] private bool _isAutoFuelDualTableDiffExceeded;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelLiveLambdaMode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelTableLambdaMode))]
@@ -254,10 +262,16 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelAfrMode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelO2Mode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelVarAlignMode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelSingleSourceChannelVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelTargetLambdaVisible))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
     private int _autoFuelSourceModeIndex = 0;
     public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0;
     public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1;
+    public bool IsAutoFuelVarAlignMode => AutoFuelSourceModeIndex == 2;
+    public bool IsAutoFuelSingleSourceChannelVisible => AutoFuelSourceModeIndex != 2;
+    public bool IsAutoFuelTargetLambdaVisible => AutoFuelSourceModeIndex == 0;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
     private int _autoFuelWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
@@ -347,6 +361,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _steadyBaroRefChannel = string.Empty;
     [ObservableProperty] private int _steadyPreviewVisualVersion;
     private bool _isAutoSolvingSteady;
+    private bool _suppressSteadyMapSync;
     [ObservableProperty] private double _steadyMinTempC = 65.0;
     [ObservableProperty] private double _steadyGain = 0.65;
     [ObservableProperty] private double _steadyMaxStepPct = 5.0;
@@ -369,10 +384,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     partial void OnSteadyTargetMapNameChanged(string value)
     {
-        if (IsOnlineTargetConnected)
-            OnSteadyMapsSyncRequested();
-        else
-            RebuildSteadyMapPreviewView();
+        if (!_suppressSteadyMapSync)
+        {
+            if (IsOnlineTargetConnected)
+                OnSteadyMapsSyncRequested();
+            else
+                RebuildSteadyMapPreviewView();
+        }
         RefreshSteadyAxisUnitHints();
     }
 
@@ -557,7 +575,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         if (value == 3 && IsOnlineTargetConnected)
             OnAutoFuelMapsSyncRequested();
-        else if (value == 4 && IsOnlineTargetConnected)
+        else if (value == 4 && IsOnlineTargetConnected && !_suppressSteadyMapSync)
             OnSteadyMapsSyncRequested();
     }
 
@@ -575,7 +593,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         var ver = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version
                   ?? System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
         string verText = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.2.0";
-        _baseAppTitle = $"{productName} v{verText} (Design by Chien-Mun ky5244)";
+        _baseAppTitle = $"{productName} v{verText} (Design by Chien-Min ky5244)";
         AppWindowTitle = _baseAppTitle;
     }
 
@@ -780,6 +798,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelFuelCutChannel = AutoFuelFuelCutChannel,
             AutoFuelTempChannel = AutoFuelTempChannel,
             AutoFuelMinTempC = AutoFuelMinTempC,
+            AutoFuelTargetRefChannel = AutoFuelTargetRefChannel,
+            AutoFuelCurrentCalcChannel = AutoFuelCurrentCalcChannel,
+            AutoFuelSecondaryYChannel = AutoFuelSecondaryYChannel,
+            AutoFuelMapFuelOutputChannel = AutoFuelMapFuelOutputChannel,
+            AutoFuelTpsFuelOutputChannel = AutoFuelTpsFuelOutputChannel,
+            AutoFuelBaroRefChannel = AutoFuelBaroRefChannel,
             KrkteModeIndex = KrkteModeIndex,
             KrkteO2CalcModeIndex = KrkteO2CalcModeIndex,
             KrkteTargetAfr = KrkteTargetAfr,
@@ -978,6 +1002,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelFuelCutChannel = profile.AutoFuelFuelCutChannel ?? string.Empty;
             AutoFuelTempChannel = profile.AutoFuelTempChannel ?? string.Empty;
             AutoFuelMinTempC = profile.AutoFuelMinTempC > -40 ? profile.AutoFuelMinTempC : 65.0;
+            AutoFuelTargetRefChannel = profile.AutoFuelTargetRefChannel ?? string.Empty;
+            AutoFuelCurrentCalcChannel = profile.AutoFuelCurrentCalcChannel ?? string.Empty;
+            AutoFuelSecondaryYChannel = profile.AutoFuelSecondaryYChannel ?? string.Empty;
+            AutoFuelMapFuelOutputChannel = profile.AutoFuelMapFuelOutputChannel ?? string.Empty;
+            AutoFuelTpsFuelOutputChannel = profile.AutoFuelTpsFuelOutputChannel ?? string.Empty;
+            AutoFuelBaroRefChannel = profile.AutoFuelBaroRefChannel ?? string.Empty;
 
             KrkteModeIndex = profile.KrkteModeIndex;
             KrkteO2CalcModeIndex = profile.KrkteO2CalcModeIndex;
@@ -1616,6 +1646,76 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadyStatusBanner = errMsg;
             StatusMessage = errMsg;
         }
+    }
+
+    [RelayCommand]
+    private void ProjectAutoFuelSecondaryTablePreview()
+    {
+        string targetName = AutoFuelTargetMapName.Trim();
+        var meta = _target.GetParameterMetadata(targetName);
+        if (meta == null || meta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
+        {
+            AutoFuelStatusBanner = $"⚠️ 找不到 2D 目標 MAP：{targetName}";
+            return;
+        }
+
+        double[,] curMap = _target.ReadMap2D(meta.Name);
+        if (curMap.GetLength(0) == 0 || curMap.GetLength(1) == 0)
+        {
+            AutoFuelStatusBanner = $"⚠️ 目標 MAP「{meta.Name}」無有效 2D 資料，請確認已從 INCA WP 同步。";
+            return;
+        }
+
+        SteadyCalibrator.EnsureSnapshot(meta.Name, curMap);
+
+        double? baroRef = null;
+        if (!string.IsNullOrWhiteSpace(AutoFuelBaroRefChannel))
+        {
+            var ch = DaqChannels.FirstOrDefault(c => string.Equals(c.Name, AutoFuelBaroRefChannel.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (ch != null && ch.CurrentValue > 0)
+                baroRef = ch.CurrentValue;
+        }
+
+        double[,]? mainRefMap = null;
+        double[]? mainAxisX = null;
+        string steadyMainName = SteadyTargetMapName.Trim();
+        if (!string.IsNullOrWhiteSpace(steadyMainName) && !string.Equals(steadyMainName, meta.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            var mainMeta = _target.GetParameterMetadata(steadyMainName);
+            if (mainMeta != null && mainMeta.Kind is DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld)
+            {
+                mainRefMap = _target.ReadMap2D(mainMeta.Name);
+                mainAxisX = mainMeta.AxisX;
+            }
+        }
+
+        var result = SteadyCalibrator.ProjectSecondaryTable(
+            curMap, meta.AxisX, meta.AxisY, SteadyLambda, SteadyMaxTotalTrimPct, baroRef, mainRefMap, mainAxisX);
+
+        if (result.UsedPointCount == 0)
+        {
+            AutoFuelStatusBanner = "⚠️ 無可用實測點進行副表投影（請先在自動標定或定速標定中累積包含主表輸出或目標基準值的點位）";
+            return;
+        }
+
+        // 將結果同步顯示至「定速多點標定」2D 預覽檢視（避免觸發 OnSteadyMapsSyncRequested 覆寫投影結果）
+        _suppressSteadyMapSync = true;
+        try
+        {
+            SteadyTargetMapName = meta.Name;
+            SteadyMapPreviewModeIndex = (int)SteadyMapPreviewMode.PredictedNewValue;
+            RebuildSteadyMapPreviewView();
+            SelectedWorkspaceTabIndex = 4;
+        }
+        finally
+        {
+            _suppressSteadyMapSync = false;
+        }
+
+        string msg = $"📐 副表投影預覽完成（目標 {meta.Name}，採用 {result.UsedPointCount} 筆實測點，飽和區平推 {result.ClampedCellCount} 格以紫底標示；檢視確認後按「✔ 套用建議至 MAP」才寫入 ECU）";
+        AutoFuelStatusBanner = msg;
+        SteadyStatusBanner = msg;
+        StatusMessage = msg;
     }
 
     [RelayCommand]

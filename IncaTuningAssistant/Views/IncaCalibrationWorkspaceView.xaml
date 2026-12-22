@@ -478,12 +478,21 @@
                                 </WrapPanel>
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="誤差類型:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="118" FontSize="11" Padding="4,1" Margin="0,0,6,0">
+                                    <ComboBox SelectedIndex="{Binding AutoFuelSourceModeIndex}" Width="156" FontSize="11" Padding="4,1" Margin="0,0,6,0">
                                         <ComboBoxItem Content="外部寬域感測器"/>
                                         <ComboBoxItem Content="內部 O2 閉迴路"/>
+                                        <ComboBoxItem Content="目標變數對齊（副表對齊主表）"/>
                                     </ComboBox>
-                                    <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
-                                    <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelErrorSourceChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelErrorSourceChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="140" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelSingleSourceChannelVisible, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="來源參數:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelErrorSourceChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelErrorSourceChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="135" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelVarAlignMode, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="目標基準:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelTargetRefChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelTargetRefChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="105" FontFamily="Consolas" Padding="2,1" Margin="0,0,4,0"/>
+                                        <TextBlock Text="目前計算:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelCurrentCalcChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelCurrentCalcChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" Width="105" FontFamily="Consolas" Padding="2,1" Margin="0,0,6,0"/>
+                                    </StackPanel>
                                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsAutoFuelAfrMode, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="單位:" VerticalAlignment="Center" Margin="0,0,3,0" FontSize="11"/>
                                         <ComboBox SelectedIndex="{Binding AutoFuelWidebandUnitIndex}" Width="72" FontSize="11" Padding="3,1" Margin="0,0,6,0">
@@ -515,6 +524,23 @@
                                     <TextBlock Text="{Binding AutoFuelStatusBanner}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
                                 </DockPanel>
                                 <TextBlock Text="{Binding AutoFuelLiveReadout}" FontFamily="Consolas" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding AutoFuelDualTableDiffDisplay}" FontFamily="Consolas" FontSize="11" Margin="0,2,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="#15803D"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding AutoFuelDualTableDiffDisplay}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsAutoFuelDualTableDiffExceeded}" Value="True">
+                                                    <Setter Property="Foreground" Value="#B91C1C"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                             </StackPanel>
                         </Border>
 
@@ -526,14 +552,14 @@
                                         <TextBlock Text="油量表:" Width="48" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelTargetMapName, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
-                                    <DockPanel Margin="2,1,4,1">
+                                    <DockPanel Margin="2,1,4,1" Visibility="{Binding IsAutoFuelTargetLambdaVisible, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="目標λ模式:" Width="62" VerticalAlignment="Center"/>
                                         <ComboBox SelectedIndex="{Binding AutoFuelTargetLambdaModeIndex}" FontSize="11" Padding="3,1">
                                             <ComboBoxItem Content="ECU 即時訊號"/>
                                             <ComboBoxItem Content="2D 目標表"/>
                                         </ComboBox>
                                     </DockPanel>
-                                    <DockPanel Margin="2,1,0,1">
+                                    <DockPanel Margin="2,1,0,1" Visibility="{Binding IsAutoFuelTargetLambdaVisible, Converter={StaticResource BoolToVis}}">
                                         <TextBlock Text="目標λ來源:" Width="62" VerticalAlignment="Center"/>
                                         <Grid>
                                             <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelTargetLambdaSignalName}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelTargetLambdaSignalName, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1" Visibility="{Binding IsAutoFuelLiveLambdaMode, Converter={StaticResource BoolToVis}}"/>
@@ -611,6 +637,22 @@
                                         <TextBlock Text="學習增益:" Width="58" VerticalAlignment="Center"/>
                                         <TextBox Text="{Binding AutoFuelGain}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
+                                    <DockPanel Margin="2,2,4,1">
+                                        <TextBlock Text="副Y軸參考:" Width="60" VerticalAlignment="Center" ToolTip="選填：副表 Y 軸參考變數（如節氣門開度）"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelSecondaryYChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelSecondaryYChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,2,4,1">
+                                        <TextBlock Text="負壓油量輸出:" Width="76" VerticalAlignment="Center" ToolTip="選填：主表（負壓）基礎油量輸出變數"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelMapFuelOutputChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelMapFuelOutputChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="2,2,0,1">
+                                        <TextBlock Text="開度油量輸出:" Width="76" VerticalAlignment="Center" ToolTip="選填：副表（開度）基礎油量輸出變數"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelTpsFuelOutputChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelTpsFuelOutputChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,2,4,1">
+                                        <TextBlock Text="大氣壓參考:" Width="66" VerticalAlignment="Center" ToolTip="選填：大氣壓參考變數（用於飽和區平推判定）"/>
+                                        <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelBaroRefChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelBaroRefChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
+                                    </DockPanel>
                                 </UniformGrid>
                             </StackPanel>
                         </GroupBox>
@@ -649,6 +691,7 @@
                                 <Button Content="〰 A:錨定平滑" Click="OnSmoothModeAClick" IsEnabled="{Binding CanEditCalibration}" ToolTip="鎖定綠格不變，平滑圈選範圍（未圈選則全表）" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
                                 <Button Content="〰 B:圈選自由平滑" Click="OnSmoothModeBClick" IsEnabled="{Binding CanEditCalibration}" ToolTip="不鎖定綠格，保留圈選外框並平滑內部（適合手動改完後使用）" Padding="6,4" Margin="0,0,4,2" Background="#F3E8FF"/>
                                 <Button Content="📈 曲線圖" Click="OnShowMapCurveChartClick" ToolTip="開啟獨立 2D MAP / 1D 曲線圖形檢視視窗" Padding="6,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
+                                <Button Content="📐 由實測點投影產生副表預覽" Command="{Binding ProjectAutoFuelSecondaryTablePreviewCommand}" Padding="6,4" Margin="0,0,4,2" Background="#F3E8FF" FontWeight="SemiBold"/>
                                 <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原上一步 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
                                 <Button Content="↪" Command="{Binding RedoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="重做下一步 (Ctrl+Y)" Padding="5,4" Margin="0,0,4,2"/>
                                 <Button Content="📋 複製" Click="OnAutoFuelCopyClick" Padding="5,4" Margin="0,0,2,2"/>

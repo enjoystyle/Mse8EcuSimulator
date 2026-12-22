@@ -62,6 +62,12 @@ public sealed class WorkspaceLayoutProfile
     public string AutoFuelFuelCutChannel { get; set; } = string.Empty;
     public string AutoFuelTempChannel { get; set; } = string.Empty;
     public double AutoFuelMinTempC { get; set; } = 65.0;
+    public string AutoFuelTargetRefChannel { get; set; } = string.Empty;
+    public string AutoFuelCurrentCalcChannel { get; set; } = string.Empty;
+    public string AutoFuelSecondaryYChannel { get; set; } = string.Empty;
+    public string AutoFuelMapFuelOutputChannel { get; set; } = string.Empty;
+    public string AutoFuelTpsFuelOutputChannel { get; set; } = string.Empty;
+    public string AutoFuelBaroRefChannel { get; set; } = string.Empty;
 
     // 4. 閉迴路溫度門檻參數
     public string O2TempParam { get; set; } = string.Empty;

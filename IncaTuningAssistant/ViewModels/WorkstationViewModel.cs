@@ -2013,7 +2013,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     if (ch.IsSelected)
                         activePollNames.Add(ch.Name);
                 }
-                if (IsAutoFuelCalRunning)
+                if (IsAutoFuelCalRunning || SelectedWorkspaceTabIndex == 3)
                 {
                     foreach (string? chName in new[]
                     {
@@ -2021,6 +2021,12 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         AutoFuelLoadChannel,
                         AutoFuelErrorSourceChannel,
                         AutoFuelAfrChannelName,
+                        AutoFuelTargetRefChannel,
+                        AutoFuelCurrentCalcChannel,
+                        AutoFuelSecondaryYChannel,
+                        AutoFuelMapFuelOutputChannel,
+                        AutoFuelTpsFuelOutputChannel,
+                        AutoFuelBaroRefChannel,
                         AutoFuelTargetLambdaModeIndex == 0 ? AutoFuelTargetLambdaSignalName : null,
                         AutoFuelFuelCutChannel,
                         AutoFuelTempChannel
@@ -2216,12 +2222,33 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             string afErrChannel = !string.IsNullOrWhiteSpace(AutoFuelErrorSourceChannel)
                 ? AutoFuelErrorSourceChannel
                 : AutoFuelAfrChannelName;
-            double afSrcVal = TryReadChannel(afErrChannel)
-                ?? (AutoFuelSourceModeIndex == 0
-                    ? (AutoFuelWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * AutoFuelStoichAfr : _incaLiveState.lambda_ist)
-                    : (AutoFuelO2CalcModeIndex == 1 ? 0.0 : 1.0));
+            double? afAlignTargetRef = AutoFuelSourceModeIndex == 2 ? TryReadChannel(AutoFuelTargetRefChannel) : null;
+            double afSrcVal = AutoFuelSourceModeIndex == 2
+                ? (TryReadChannel(AutoFuelCurrentCalcChannel) ?? 0.0)
+                : (TryReadChannel(afErrChannel)
+                    ?? (AutoFuelSourceModeIndex == 0
+                        ? (AutoFuelWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * AutoFuelStoichAfr : _incaLiveState.lambda_ist)
+                        : (AutoFuelO2CalcModeIndex == 1 ? 0.0 : 1.0)));
             double afRpm = TryReadChannel(AutoFuelRpmChannel) ?? _incaLiveState.nmot_w;
             double afLoad = TryReadChannel(AutoFuelLoadChannel) ?? _incaLiveState.rl_w;
+            double? afSecY = TryReadChannel(AutoFuelSecondaryYChannel);
+            double? afMapFuelOut = TryReadChannel(AutoFuelMapFuelOutputChannel);
+            double? afTpsFuelOut = TryReadChannel(AutoFuelTpsFuelOutputChannel);
+            double? afDualDiffPct = null;
+            if (afMapFuelOut.HasValue && afTpsFuelOut.HasValue && Math.Abs(afMapFuelOut.Value) > 1e-6)
+            {
+                afDualDiffPct = Math.Round(((afTpsFuelOut.Value / afMapFuelOut.Value) - 1.0) * 100.0, 2);
+                AutoFuelDualTableDiffDisplay = $"雙表差異: {afDualDiffPct.Value:+0.00;-0.00;0.00}% (開度 {afTpsFuelOut.Value:F3} / 負壓 {afMapFuelOut.Value:F3})";
+                double lo = Math.Min(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                double hi = Math.Max(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                IsAutoFuelDualTableDiffExceeded = afDualDiffPct.Value < lo || afDualDiffPct.Value > hi;
+            }
+            else
+            {
+                AutoFuelDualTableDiffDisplay = string.Empty;
+                IsAutoFuelDualTableDiffExceeded = false;
+            }
+
             double? afFuelCutVal = TryReadChannel(AutoFuelFuelCutChannel);
             bool? afFuelCut = afFuelCutVal.HasValue ? (afFuelCutVal.Value != 0.0) : (bool?)null;
             double? afTempC = TryReadChannel(AutoFuelTempChannel);
@@ -2235,16 +2262,41 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 ? TryReadChannel(AutoFuelTargetLambdaSignalName)
                 : null;
 
-            bool needGridRefresh = AutoCalibrator.Step(afRpm, afLoad, afSrcVal, afLiveTargetLambda, afClosedLoop, afFuelCut, afTempC, _target, out string? updatedMap, DaqChannels);
+            bool needGridRefresh = AutoCalibrator.Step(afRpm, afLoad, afSrcVal, afLiveTargetLambda, afClosedLoop, afFuelCut, afTempC, _target, out string? updatedMap, DaqChannels, afAlignTargetRef);
             AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
             AutoFuelLiveReadout = AutoFuelSourceModeIndex == 1
                 ? $"O2 基準: {AutoFuelO2TargetRef:F3} | 實測 O2: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
-                : AutoFuelWidebandUnitIndex == 1
-                    ? $"目標 λ: {AutoCalibrator.CurrentTargetAfr:F3} | 實測 λ: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
-                    : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
+                : AutoFuelSourceModeIndex == 2
+                    ? $"目標基準: {(afAlignTargetRef ?? 0.0):F4} | 目前計算: {afSrcVal:F4} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                    : AutoFuelWidebandUnitIndex == 1
+                        ? $"目標 λ: {AutoCalibrator.CurrentTargetAfr:F3} | 實測 λ: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                        : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
 
             if (needGridRefresh)
             {
+                var afMeta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+                if (afMeta != null && afMeta.AxisX.Length > 0 && afMeta.AxisY.Length > 0)
+                {
+                    var afNeighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(afMeta.AxisX, afMeta.AxisY, afRpm, afLoad);
+                    var afRec = new SteadyPointRecord
+                    {
+                        Timestamp = DateTime.Now.ToString("HH:mm:ss"),
+                        X = Math.Round(afRpm, 2),
+                        Y = Math.Round(afLoad, 2),
+                        SecondaryY = afSecY.HasValue ? Math.Round(afSecY.Value, 2) : null,
+                        MeasuredValue = Math.Round(afSrcVal, 3),
+                        TargetValue = Math.Round(AutoCalibrator.CurrentTargetAfr, 3),
+                        ErrorPct = Math.Round(AutoCalibrator.CurrentErrorPct, 2),
+                        MapFuelOutput = afMapFuelOut.HasValue ? Math.Round(afMapFuelOut.Value, 4) : null,
+                        TpsFuelOutput = afTpsFuelOut.HasValue ? Math.Round(afTpsFuelOut.Value, 4) : null,
+                        DualTableDiffPct = afDualDiffPct,
+                        Neighbors = afNeighbors
+                    };
+                    afRec.UpdateTargetBandStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                    afRec.UpdateDualTableDiffStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                    SteadyCalibrator.Records.Insert(0, afRec);
+                }
+
                 if (updatedMap != null && string.Equals(SelectedParameterName, updatedMap, StringComparison.OrdinalIgnoreCase))
                     LoadSelectedParameterToEditor(updatedMap);
                 RebuildAutoFuelMapView();

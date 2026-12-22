@@ -15,7 +15,10 @@ namespace Mse8EcuSimulator.Services;
 public sealed partial class DaqChannelItem : ObservableObject
 {
     public string Name { get; }
-    public string Unit { get; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayLabel))]
+    [NotifyPropertyChangedFor(nameof(FullDisplayLabel))]
+    private string _unit;
     public string ColorHex { get; }
     public Func<EcuState, double> Getter { get; }
     public bool IsCustomAdded { get; set; } = false;
@@ -104,7 +107,7 @@ public sealed partial class DaqChannelItem : ObservableObject
     {
         Name = name;
         Description = description;
-        Unit = unit;
+        _unit = unit;
         ColorHex = colorHex;
         Getter = getter;
         _isSelected = defaultSelected;

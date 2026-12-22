@@ -210,7 +210,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
 
         double val = ch.CurrentValue;
         Title = $"{ch.Description} ({ch.Name})";
-        ValueText = $"{val:G5} {ch.Unit}";
+        bool hasUnit = !string.IsNullOrWhiteSpace(ch.Unit) && ch.Unit.Trim() != "-";
+        ValueText = hasUnit ? $"{val:G5} {ch.Unit.Trim()}" : $"{val:G5}";
         SubInfoText = $"Min:{ch.MinText} Max:{ch.MaxText}";
 
         // 判斷優先順序：超出上限 -> 超出下限 -> 注意上限 -> 注意下限

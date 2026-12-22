@@ -457,6 +457,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             : (DaqChannels.FirstOrDefault(c => string.Equals(c.Name, SteadyYChannel.Trim(), StringComparison.OrdinalIgnoreCase))?.Unit ?? string.Empty);
         SteadyXUnitHint = ux;
         SteadyYUnitHint = uy;
+
+        var axisUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(SteadyXChannel) && IsValidUnit(meta?.UnitX))
+            axisUnits[SteadyXChannel.Trim()] = meta!.UnitX.Trim();
+        if (!string.IsNullOrWhiteSpace(SteadyYChannel) && IsValidUnit(meta?.UnitY))
+            axisUnits[SteadyYChannel.Trim()] = meta!.UnitY.Trim();
+        if (axisUnits.Count > 0)
+            BackfillChannelUnits(axisUnits);
     }
 
     partial void OnSteadyTargetMinPctChanged(double value) => RefreshSteadyRecordsTargetBand();
@@ -677,9 +685,75 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         }
     }
 
+    protected static bool IsValidUnit(string? unit) =>
+        !string.IsNullOrWhiteSpace(unit) && unit.Trim() != "-";
+
+    private static readonly Dictionary<string, string> KnownChannelUnits = BuildKnownChannelUnits();
+
+    private static Dictionary<string, string> BuildKnownChannelUnits()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ch in new DaqRecorderService().Channels)
+        {
+            if (IsValidUnit(ch.Unit))
+                map[ch.Name] = ch.Unit.Trim();
+        }
+        return map;
+    }
+
+    protected void BackfillChannelUnits(IReadOnlyDictionary<string, string>? extraUnitMap = null)
+    {
+        var unitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var kv in KnownChannelUnits)
+            unitMap[kv.Key] = kv.Value;
+
+        foreach (var ch in DaqChannels)
+        {
+            if (IsValidUnit(ch.Unit))
+                unitMap[ch.Name] = ch.Unit.Trim();
+        }
+        foreach (var opt in KpiChannelOptions)
+        {
+            if (IsValidUnit(opt.Unit) && !unitMap.ContainsKey(opt.Name))
+                unitMap[opt.Name] = opt.Unit.Trim();
+        }
+        foreach (var m in _allA2lMeasurements)
+        {
+            if (IsValidUnit(m.Unit))
+                unitMap[m.Name] = m.Unit.Trim();
+        }
+        if (extraUnitMap != null)
+        {
+            foreach (var kv in extraUnitMap)
+            {
+                if (IsValidUnit(kv.Value))
+                    unitMap[kv.Key] = kv.Value.Trim();
+            }
+        }
+
+        foreach (var ch in DaqChannels)
+        {
+            if (!IsValidUnit(ch.Unit) && unitMap.TryGetValue(ch.Name, out string? u))
+                ch.Unit = u;
+        }
+        foreach (var opt in KpiChannelOptions)
+        {
+            if (!IsValidUnit(opt.Unit) && unitMap.TryGetValue(opt.Name, out string? u))
+                opt.Unit = u;
+        }
+        RefreshKpiSlots();
+    }
+
     protected void RefreshKpiAvailableChannelsFromA2l(IEnumerable<A2lMeasureEntry> entries)
     {
         var savedSlotNames = KpiSlots.Select(s => s.SelectedChannelName).ToList();
+        var a2lUnitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in entries)
+        {
+            if (IsValidUnit(m.Unit))
+                a2lUnitMap[m.Name] = m.Unit.Trim();
+        }
 
         var list = new List<DaqChannelItem>
         {
@@ -694,13 +768,18 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         foreach (var existing in KpiChannelOptions)
         {
             if (seen.Add(existing.Name))
+            {
+                if (!IsValidUnit(existing.Unit) && a2lUnitMap.TryGetValue(existing.Name, out string? u))
+                    existing.Unit = u;
                 list.Add(existing);
+            }
         }
 
         foreach (var m in entries.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (!seen.Add(m.Name)) continue;
-            list.Add(new DaqChannelItem(m.Name, m.Description, m.Unit, "#2563EB", _ => 0, false)
+            string unit = IsValidUnit(m.Unit) ? m.Unit.Trim() : string.Empty;
+            list.Add(new DaqChannelItem(m.Name, m.Description, unit, "#2563EB", _ => 0, false)
             {
                 DeviceName = "A2L"
             });
@@ -710,7 +789,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
         for (int i = 0; i < KpiSlots.Count && i < savedSlotNames.Count; i++)
             KpiSlots[i].SelectedChannelName = savedSlotNames[i];
-        RefreshKpiSlots();
+        BackfillChannelUnits(a2lUnitMap);
     }
 
     protected void ApplyWatchFilter()
@@ -988,6 +1067,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
             KpiChannelOptions = new ObservableCollection<DaqChannelItem>(optionMap.Values);
             ApplyWatchFilter();
+            BackfillChannelUnits();
 
             for (int i = 0; i < KpiSlots.Count && i < profile.KpiSlots.Count; i++)
             {
@@ -2219,9 +2299,18 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     private void SyncChannelsWithLoadedA2l(List<A2lMeasureEntry> a2lEntries)
     {
         var validNames = new HashSet<string>(a2lEntries.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
+        var unitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in a2lEntries)
+        {
+            if (IsValidUnit(e.Unit))
+                unitMap[e.Name] = e.Unit.Trim();
+        }
 
         foreach (var ch in DaqChannels)
         {
+            if (!IsValidUnit(ch.Unit) && unitMap.TryGetValue(ch.Name, out string? u))
+                ch.Unit = u;
+
             bool isExternalHw = ch.DeviceName.Contains("ES", StringComparison.OrdinalIgnoreCase) ||
                                 ch.Name.Contains("AFR", StringComparison.OrdinalIgnoreCase);
 

@@ -4444,11 +4444,80 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
         return result;
     }
 
-    /// <summary>極速版量測清單枚舉：同時讀取 Name 與 Comment (Description / LongIdentifier)，並即時回報進度。</summary>
-    public List<(string Name, string DeviceName, string FullIncaName, string Comment)> FetchAllMeasureMetadataFromIncaFast(
+    /// <summary>
+    /// 安全讀取 MeasureElement 的真實物理單位：支援直接字串或 COM Unit 物件 (GetName)，
+    /// 依序嘗試 MeasureElement、GetDatabaseObject/GetAsap2Label 與 GetValue，並於首次呼叫輸出診斷資訊。
+    /// </summary>
+    private static bool _loggedMeasUnitDiag;
+    private static bool _compuMethodHasUnit = true;
+    private static string _compuMethodUnitMethod = string.Empty;
+    private static string TryReadElementUnit(dynamic el)
+    {
+        if (_loggedMeasUnitDiag && !_compuMethodHasUnit)
+            return string.Empty;
+
+        object? lblObj = null;
+        object? cmObj = null;
+        try
+        {
+            lblObj = el.GetAsap2Label();
+            if (lblObj == null) return string.Empty;
+
+            cmObj = ((dynamic)lblObj).GetCompuMethod();
+            if (cmObj == null) return string.Empty;
+
+            if (!_loggedMeasUnitDiag)
+            {
+                _loggedMeasUnitDiag = true;
+                string methods = DumpComMethods(cmObj);
+                try
+                {
+                    File.WriteAllText(
+                        Path.Combine(Path.GetTempPath(), "inca_meas_unit_diag.txt"),
+                        $"compuMethod methods: {methods}");
+                }
+                catch { }
+
+                foreach (string candidate in new[] { "GetUnit", "GetPhysicalUnit", "GetPhysUnit", "GetDisplayUnit", "GetUnitName" })
+                {
+                    if (methods.Contains($"{candidate}(0)", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _compuMethodUnitMethod = candidate;
+                        break;
+                    }
+                }
+                _compuMethodHasUnit = !string.IsNullOrEmpty(_compuMethodUnitMethod);
+                if (!_compuMethodHasUnit)
+                    return string.Empty;
+            }
+
+            object? raw = cmObj.GetType().InvokeMember(
+                _compuMethodUnitMethod,
+                System.Reflection.BindingFlags.InvokeMethod,
+                null,
+                cmObj,
+                null);
+            string unit = Convert.ToString(raw)?.Trim() ?? string.Empty;
+            return (string.IsNullOrEmpty(unit) || unit == "-" || unit.Contains("__ComObject", StringComparison.Ordinal))
+                ? string.Empty
+                : unit;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+        finally
+        {
+            SafeReleaseCom(cmObj);
+            SafeReleaseCom(lblObj);
+        }
+    }
+
+    /// <summary>極速版量測清單枚舉：同時讀取 Name、Comment (Description / LongIdentifier) 與 Unit，並即時回報進度。</summary>
+    public List<(string Name, string DeviceName, string FullIncaName, string Comment, string Unit)> FetchAllMeasureMetadataFromIncaFast(
         Action<int, int>? onProgress = null)
     {
-        var result = new List<(string Name, string DeviceName, string FullIncaName, string Comment)>(8192);
+        var result = new List<(string Name, string DeviceName, string FullIncaName, string Comment, string Unit)>(8192);
         _cleanNameToIncaFullName.Clear();
         ResetElementCaches();
 
@@ -4489,7 +4558,8 @@ public sealed class IncaComTarget : IIncaRecorderTarget, IDisposable
 
                         if (!seen.Add(cleanName)) continue;
                         string comment = TryReadElementComment(el);
-                        result.Add((cleanName, devName, fullName, comment));
+                        string unit = TryReadElementUnit(el);
+                        result.Add((cleanName, devName, fullName, comment, unit));
                     }
                     catch { }
                     finally

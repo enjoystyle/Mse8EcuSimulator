@@ -82,7 +82,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     public bool IsIncaOnlineMode => true;
 
-    private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description, string OriginalDescription = "");
+    private sealed record IncaMeasureCacheItem(string Name, string DeviceName, string FullIncaName, string Description, string OriginalDescription = "", string Unit = "");
     private sealed record IncaCalCacheItem(string Name, DcmBlockKind Kind, string Description = "", string FullIncaName = "", string OriginalDescription = "");
     private readonly List<(string Kind, string Name, string DeviceName, string OriginalDescription, string TranslatedDescription)> _exportDictSnapshot = new();
     private string _exportProjectName = string.Empty;
@@ -971,7 +971,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 });
             }
 
-            List<(string Name, string DeviceName, string FullIncaName, string Comment)>? rawMeas = null;
+            List<(string Name, string DeviceName, string FullIncaName, string Comment, string Unit)>? rawMeas = null;
             List<(CalibrationParameter Param, string Comment)>? rawCal = null;
             bool usedCache = cachedDto != null &&
                              cachedDto.Measures.Count > 0 &&
@@ -1049,7 +1049,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     EcuVariableChineseDictionary.LoadProjectDynamicDescriptions(dynEntries);
 
                     var finalMeas = cachedDto.Measures
-                        .Select(m => new A2lMeasureEntry(m.Name, EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description), ""))
+                        .Select(m => new A2lMeasureEntry(
+                            m.Name,
+                            EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description),
+                            IsValidUnit(m.Unit) ? m.Unit.Trim() : string.Empty))
                         .ToList();
 
                     var kpiList = new List<DaqChannelItem>(cachedDto.Measures.Count + 1)
@@ -1060,7 +1063,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     foreach (var m in cachedDto.Measures)
                     {
                         string desc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, m.Description);
-                        kpiList.Add(new DaqChannelItem(m.Name, desc, "", "#2563EB", _ => 0, false)
+                        string unit = IsValidUnit(m.Unit) ? m.Unit.Trim() : string.Empty;
+                        kpiList.Add(new DaqChannelItem(m.Name, desc, unit, "#2563EB", _ => 0, false)
                         {
                             DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
                         });
@@ -1078,7 +1082,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     return (finalMeas, kpiList, calParams, dsInfo, usedCache: true);
                 }
 
-                var measSrc = rawMeas ?? new List<(string Name, string DeviceName, string FullIncaName, string Comment)>();
+                var measSrc = rawMeas ?? new List<(string Name, string DeviceName, string FullIncaName, string Comment, string Unit)>();
                 var calSrc = rawCal ?? new List<(CalibrationParameter Param, string Comment)>();
 
                 var calParamsLive = new List<CalibrationParameter>(calSrc.Count);
@@ -1121,13 +1125,14 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         : EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, "");
                     EcuVariableChineseDictionary.SetProjectDynamicDescription(m.Name, resolved);
                     string finalDesc = EcuVariableChineseDictionary.ResolveChineseDescription(m.Name, resolved);
+                    string unit = IsValidUnit(m.Unit) ? m.Unit.Trim() : string.Empty;
 
-                    finalMeasLive.Add(new A2lMeasureEntry(m.Name, finalDesc, ""));
-                    kpiListLive.Add(new DaqChannelItem(m.Name, finalDesc, "", "#2563EB", _ => 0, false)
+                    finalMeasLive.Add(new A2lMeasureEntry(m.Name, finalDesc, unit));
+                    kpiListLive.Add(new DaqChannelItem(m.Name, finalDesc, unit, "#2563EB", _ => 0, false)
                     {
                         DeviceName = string.IsNullOrWhiteSpace(m.DeviceName) ? "INCA" : m.DeviceName
                     });
-                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved, m.Comment ?? string.Empty));
+                    cacheMeasList.Add(new IncaMeasureCacheItem(m.Name, m.DeviceName, m.FullIncaName, resolved, m.Comment ?? string.Empty, unit));
                 }
 
                 try
@@ -1193,13 +1198,34 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             ConnectProgressValue = 90;
             ConnectProgressText = "正在綁定畫面配置與下拉選單...";
 
+            var existingUnitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ch in DaqChannels)
+            {
+                if (IsValidUnit(ch.Unit))
+                    existingUnitMap[ch.Name] = ch.Unit.Trim();
+            }
+            foreach (var opt in KpiChannelOptions)
+            {
+                if (IsValidUnit(opt.Unit) && !existingUnitMap.ContainsKey(opt.Name))
+                    existingUnitMap[opt.Name] = opt.Unit.Trim();
+            }
+            foreach (var prev in _allA2lMeasurements)
+            {
+                if (IsValidUnit(prev.Unit) && !existingUnitMap.ContainsKey(prev.Name))
+                    existingUnitMap[prev.Name] = prev.Unit.Trim();
+            }
+
             _allA2lMeasurements = bgLoad.finalMeas;
             LoadedA2lFileName = $"INCA Live ({bgLoad.finalMeas.Count:N0} 訊號)";
             FilterA2lMeasurements(NewIncaChannelName);
 
             var kpiMap = new Dictionary<string, DaqChannelItem>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in bgLoad.kpiList)
+            {
+                if (!IsValidUnit(item.Unit) && existingUnitMap.TryGetValue(item.Name, out string? u))
+                    item.Unit = u;
                 kpiMap[item.Name] = item;
+            }
             foreach (var ch in DaqChannels)
             {
                 if (!kpiMap.ContainsKey(ch.Name))
@@ -1212,7 +1238,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     !kpiMap.ContainsKey(sName))
                 {
                     string zh = EcuVariableChineseDictionary.ResolveChineseDescription(sName, "");
-                    kpiMap[sName] = new DaqChannelItem(sName, zh, "-", "#2563EB", _ => 0, false) { DeviceName = "INCA" };
+                    string unit = existingUnitMap.TryGetValue(sName, out string? u) ? u : string.Empty;
+                    kpiMap[sName] = new DaqChannelItem(sName, zh, unit, "#2563EB", _ => 0, false) { DeviceName = "INCA" };
                 }
             }
 
@@ -1236,6 +1263,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             var validSet = new HashSet<string>(bgLoad.finalMeas.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
             foreach (var ch in DaqChannels)
             {
+                if (!IsValidUnit(ch.Unit) && existingUnitMap.TryGetValue(ch.Name, out string? u))
+                    ch.Unit = u;
                 if (validSet.Contains(ch.Name))
                 {
                     ch.IsAvailableInA2l = true;
@@ -1243,6 +1272,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     ch.Description = EcuVariableChineseDictionary.ResolveChineseDescription(ch.Name, "");
                 }
             }
+            BackfillChannelUnits(existingUnitMap);
             ApplyWatchFilter();
             RefreshKpiSlots();
 

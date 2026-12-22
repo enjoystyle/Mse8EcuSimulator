@@ -40,7 +40,9 @@ public sealed class WorkspaceLayoutProfile
     public string AfrChannel { get; set; } = "AFR_NTK_415";
     public double StoichAfr { get; set; } = 14.7;
     public double RpmTol { get; set; } = 100.0;
+    public int AutoFuelXTolModeIndex { get; set; } = 0; // 0=數值, 1=%
     public double TpsTol { get; set; } = 1.5;
+    public int AutoFuelYTolModeIndex { get; set; } = 0; // 0=數值, 1=%
     public double PosDeadband { get; set; } = 0.0;
     public double NegDeadband { get; set; } = -1.5;
     public double HoldSec { get; set; } = 1.5;
@@ -94,7 +96,9 @@ public sealed class WorkspaceLayoutProfile
     public double SteadyLambda { get; set; } = 0.05;
     public double SteadyHoldSec { get; set; } = 2.0;
     public double SteadyXTol { get; set; } = 80.0;
+    public int SteadyXTolModeIndex { get; set; } = 0; // 0=數值, 1=%
     public double SteadyYTol { get; set; } = 2.0;
+    public int SteadyYTolModeIndex { get; set; } = 0; // 0=數值, 1=%
     public string SteadyTargetMapName { get; set; } = "KFRLSN";
     public string SteadyXChannel { get; set; } = string.Empty;
     public string SteadyYChannel { get; set; } = string.Empty;

@@ -544,21 +544,31 @@
 
                                 <DockPanel Margin="0,1,0,3">
                                     <Button DockPanel.Dock="Right" Content="⇄ X/Y 對調" Command="{Binding SwapAutoFuelAxesCommand}" Padding="6,1" Margin="4,0,0,0" Background="#E0F2FE" FontSize="11" ToolTip="互換 X / Y 軸來源變數與容許差"/>
-                                    <UniformGrid Columns="4">
+                                    <UniformGrid Columns="2">
                                         <DockPanel Margin="0,1,4,1">
                                             <TextBlock Text="X軸變數:" Width="52" VerticalAlignment="Center"/>
                                             <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelRpmChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelRpmChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
                                         </DockPanel>
-                                        <DockPanel Margin="2,1,4,1">
+                                        <DockPanel Margin="2,1,0,1">
                                             <TextBlock Text="X容許±:" Width="48" VerticalAlignment="Center"/>
+                                            <ComboBox DockPanel.Dock="Right" SelectedIndex="{Binding AutoFuelXTolModeIndex}" Width="52" FontSize="11" Padding="2,1" Margin="3,0,0,0" ToolTip="數值=絕對差值；%=相對於目標軸值的百分比（參考值接近 0 時改以數值比對）">
+                                                <ComboBoxItem Content="數值"/>
+                                                <ComboBoxItem Content="%"/>
+                                            </ComboBox>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding AutoFuelXUnitHint}" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="3,0,0,0"/>
                                             <TextBox Text="{Binding AutoFuelRpmTol}" FontFamily="Consolas" Padding="2,1"/>
                                         </DockPanel>
-                                        <DockPanel Margin="2,1,4,1">
+                                        <DockPanel Margin="0,1,4,1">
                                             <TextBlock Text="Y軸變數:" Width="52" VerticalAlignment="Center"/>
                                             <ComboBox ItemsSource="{Binding DaqChannels}" SelectedValue="{Binding AutoFuelLoadChannel}" SelectedValuePath="Name" DisplayMemberPath="Name" Text="{Binding AutoFuelLoadChannel, UpdateSourceTrigger=PropertyChanged}" IsEditable="True" FontFamily="Consolas" Padding="2,1"/>
                                         </DockPanel>
                                         <DockPanel Margin="2,1,0,1">
                                             <TextBlock Text="Y容許±:" Width="48" VerticalAlignment="Center"/>
+                                            <ComboBox DockPanel.Dock="Right" SelectedIndex="{Binding AutoFuelYTolModeIndex}" Width="52" FontSize="11" Padding="2,1" Margin="3,0,0,0" ToolTip="數值=絕對差值；%=相對於目標軸值的百分比（參考值接近 0 時改以數值比對）">
+                                                <ComboBoxItem Content="數值"/>
+                                                <ComboBoxItem Content="%"/>
+                                            </ComboBox>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding AutoFuelYUnitHint}" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="3,0,0,0"/>
                                             <TextBox Text="{Binding AutoFuelTpsTol}" FontFamily="Consolas" Padding="2,1"/>
                                         </DockPanel>
                                     </UniformGrid>
@@ -815,10 +825,20 @@
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
                                         <TextBlock Text="X容許±:" Width="48" VerticalAlignment="Center"/>
+                                        <ComboBox DockPanel.Dock="Right" SelectedIndex="{Binding SteadyXTolModeIndex}" Width="50" FontSize="11" Padding="2,1" Margin="3,0,0,0" ToolTip="數值=絕對差值；%=相對於鎖定軸值的百分比（參考值接近 0 時改以數值比對）">
+                                            <ComboBoxItem Content="數值"/>
+                                            <ComboBoxItem Content="%"/>
+                                        </ComboBox>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SteadyXUnitHint}" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="3,0,0,0"/>
                                         <TextBox Text="{Binding SteadyXTol}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,4,1">
                                         <TextBlock Text="Y容許±:" Width="48" VerticalAlignment="Center"/>
+                                        <ComboBox DockPanel.Dock="Right" SelectedIndex="{Binding SteadyYTolModeIndex}" Width="50" FontSize="11" Padding="2,1" Margin="3,0,0,0" ToolTip="數值=絕對差值；%=相對於鎖定軸值的百分比（參考值接近 0 時改以數值比對）">
+                                            <ComboBoxItem Content="數值"/>
+                                            <ComboBoxItem Content="%"/>
+                                        </ComboBox>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SteadyYUnitHint}" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="3,0,0,0"/>
                                         <TextBox Text="{Binding SteadyYTol}" FontFamily="Consolas" Padding="2,1"/>
                                     </DockPanel>
                                     <DockPanel Margin="2,1,0,1">

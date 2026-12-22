@@ -26,6 +26,28 @@ public enum TargetLambdaSourceMode
     MapTable2D = 1        // 模式 2：2D 目標 Lambda 表 (備援)
 }
 
+public enum AxisToleranceMode
+{
+    Absolute = 0,         // 絕對數值
+    Percentage = 1        // 百分比 (%)
+}
+
+public static class AxisToleranceHelper
+{
+    public static bool IsWithinTolerance(double current, double reference, double tolerance, AxisToleranceMode mode)
+    {
+        double diff = Math.Abs(current - reference);
+        double tol = Math.Max(0.0, Math.Abs(tolerance));
+        if (mode == AxisToleranceMode.Percentage)
+        {
+            if (Math.Abs(reference) < 1e-6)
+                return diff <= tol;
+            return diff <= Math.Abs(reference) * (tol / 100.0);
+        }
+        return diff <= tol;
+    }
+}
+
 public sealed class AutoFuelConfig
 {
     public bool IsRunning { get; set; } = false;
@@ -46,8 +68,10 @@ public sealed class AutoFuelConfig
     public double O2TargetRef { get; set; } = 1.000;
 
     // 3. 穩態進入條件 (格點鎖定窗口)
-    public double RpmTolerance { get; set; } = 100.0;             // 轉速容許範圍 (±rpm)
-    public double TpsTolerancePct { get; set; } = 1.5;            // TPS/負荷容許範圍 (±%)
+    public double RpmTolerance { get; set; } = 100.0;             // X 軸容許波動 (±)
+    public AxisToleranceMode XAxisToleranceMode { get; set; } = AxisToleranceMode.Absolute;
+    public double TpsTolerancePct { get; set; } = 1.5;            // Y 軸容許波動 (±)
+    public AxisToleranceMode YAxisToleranceMode { get; set; } = AxisToleranceMode.Absolute;
     public double HoldTimeSec { get; set; } = 1.5;                // 需維持穩定幾秒才開始修正
     public double MinEngineTempC { get; set; } = 65.0;            // 最低水溫保護 (°C)
 
@@ -235,8 +259,12 @@ public sealed class MapAutoCalibrator
             return false;
         }
 
-        // 3. 檢查是否在設定的 X/Y 軸容許範圍內
-        if (xDiff > Config.RpmTolerance || yDiff > Config.TpsTolerancePct)
+        // 3. 檢查是否在設定的 X/Y 軸容許範圍內（完全依使用者手動選擇之「數值 / %」模式判定，不猜測單位）
+        double refX = nearestCol < fuelMeta.AxisX.Length ? fuelMeta.AxisX[nearestCol] : 0.0;
+        double refY = nearestRow < fuelMeta.AxisY.Length ? fuelMeta.AxisY[nearestRow] : 0.0;
+        bool xOk = AxisToleranceHelper.IsWithinTolerance(axisXVal, refX, Config.RpmTolerance, Config.XAxisToleranceMode);
+        bool yOk = AxisToleranceHelper.IsWithinTolerance(axisYVal, refY, Config.TpsTolerancePct, Config.YAxisToleranceMode);
+        if (!xOk || !yOk)
         {
             if (_lockedRow >= 0 && _lockedCol >= 0 &&
                 GetCellState(fuelMeta.Name, _lockedRow, _lockedCol) != CellCalState.Completed)

@@ -319,13 +319,15 @@ public sealed class BilinearLeastSquaresCalibrator
         double dtSec,
         out double avgMeasured,
         out double avgAuxVal,
-        out double progressSec)
+        out double progressSec,
+        AxisToleranceMode xTolMode = AxisToleranceMode.Absolute,
+        AxisToleranceMode yTolMode = AxisToleranceMode.Absolute)
     {
         avgMeasured = measuredVal;
         avgAuxVal = auxVal;
         if (_valCount == 0 ||
-            Math.Abs(x - _anchorX) > Math.Max(1e-6, xTol) ||
-            Math.Abs(y - _anchorY) > Math.Max(1e-6, yTol))
+            !AxisToleranceHelper.IsWithinTolerance(x, _anchorX, xTol, xTolMode) ||
+            !AxisToleranceHelper.IsWithinTolerance(y, _anchorY, yTol, yTolMode))
         {
             _anchorX = x;
             _anchorY = y;

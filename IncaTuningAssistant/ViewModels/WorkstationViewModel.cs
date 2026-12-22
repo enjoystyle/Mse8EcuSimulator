@@ -170,6 +170,8 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     protected override void OnAutoFuelMapsSyncRequested() => SyncAutoFuelMapsFromInca();
 
+    protected override void OnSteadyMapsSyncRequested() => SyncSteadyMapsFromInca();
+
     protected override void OnChannelMarkedMissing(string channelName) => _incaTarget.MarkChannelAsMissing(channelName);
 
     protected override bool OnValidateNewWatchChannel(string inputName, out string resolvedName, out string devName, out string unit)
@@ -217,6 +219,60 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         AutoFuelMapView = null;
         RebuildAutoFuelMapView();
         OnPropertyChanged(nameof(AutoFuelMapView));
+    }
+
+    public void SyncSteadyMapsFromInca()
+    {
+        if (!_incaTarget.IsConnected) return;
+
+        try
+        {
+            string mapName = SteadyTargetMapName.Trim();
+            if (!string.IsNullOrWhiteSpace(mapName))
+            {
+                var targetParam = _target.GetParameterMetadata(mapName);
+                if (targetParam != null)
+                {
+                    if (_incaTarget.TrySyncParameterFromInca(targetParam, out string syncNote))
+                    {
+                        if (!DiffService.HasPopulatedBaseline(targetParam))
+                            DiffService.UpdateParameterBaseline(targetParam);
+                        StatusMessage = $"已從 INCA WP 同步定速目標 MAP：{targetParam.Name} {syncNote}".Trim();
+                    }
+                    else if (!string.IsNullOrWhiteSpace(syncNote))
+                    {
+                        SteadyStatusBanner = $"⚠️ 同步 MAP「{targetParam.Name}」失敗：{syncNote}";
+                        StatusMessage = SteadyStatusBanner;
+                    }
+                }
+                else
+                {
+                    SteadyStatusBanner = $"⚠️ 找不到目標 MAP：{mapName}";
+                    StatusMessage = SteadyStatusBanner;
+                }
+            }
+
+            if (SteadyTargetLambdaModeIndex == 1 && !string.IsNullOrWhiteSpace(SteadyTargetLambdaMap))
+            {
+                var lamParam = _target.GetParameterMetadata(SteadyTargetLambdaMap.Trim());
+                if (lamParam != null && (lamParam.Values2D.Length == 0 || lamParam.AxisX.Length == 0 || lamParam.AxisY.Length == 0))
+                {
+                    if (_incaTarget.TrySyncParameterFromInca(lamParam, out _) && !DiffService.HasPopulatedBaseline(lamParam))
+                        DiffService.UpdateParameterBaseline(lamParam);
+                }
+            }
+
+            SteadyMapPreviewView = null;
+            RebuildSteadyMapPreviewView();
+            RefreshSteadyAxisUnitHints();
+            OnPropertyChanged(nameof(SteadyMapPreviewView));
+        }
+        catch (Exception ex)
+        {
+            SteadyMapPreviewView = null;
+            SteadyStatusBanner = $"⚠️ 同步定速目標 MAP 發生例外：{ex.Message}";
+            StatusMessage = SteadyStatusBanner;
+        }
     }
 
     // =========================================================================
@@ -323,7 +379,10 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             }
         }
 
-        if (SteadyCalibrator.TickSteadyMonitor(x, y, measured, targetVal, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2, out double avgMeasured, out double avgTargetVal, out double progSec))
+        if (SteadyCalibrator.TickSteadyMonitor(
+            x, y, measured, targetVal, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2,
+            out double avgMeasured, out double avgTargetVal, out double progSec,
+            (AxisToleranceMode)SteadyXTolModeIndex, (AxisToleranceMode)SteadyYTolModeIndex))
         {
             var rec = BuildSteadyPointFromLive(
                 tryReadChannel,

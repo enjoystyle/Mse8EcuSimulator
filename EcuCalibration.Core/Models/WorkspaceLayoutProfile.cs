@@ -68,6 +68,8 @@ public sealed class WorkspaceLayoutProfile
     public string AutoFuelMapFuelOutputChannel { get; set; } = string.Empty;
     public string AutoFuelTpsFuelOutputChannel { get; set; } = string.Empty;
     public string AutoFuelBaroRefChannel { get; set; } = string.Empty;
+    public string AutoFuelO2Channel { get; set; } = string.Empty;
+    public string AutoFuelClosedLoopFlagChannel { get; set; } = string.Empty;
 
     // 4. 閉迴路溫度門檻參數
     public string O2TempParam { get; set; } = string.Empty;
@@ -130,4 +132,9 @@ public sealed class WorkspaceLayoutProfile
     public string SteadyMapFuelOutputChannel { get; set; } = string.Empty;
     public string SteadyTpsFuelOutputChannel { get; set; } = string.Empty;
     public string SteadyBaroRefChannel { get; set; } = string.Empty;
+    public string SteadyO2Channel { get; set; } = string.Empty;
+    public string SteadyClosedLoopFlagChannel { get; set; } = string.Empty;
+    public bool EnableSameConditionLimit { get; set; } = true;
+    public int MaxRecordsPerCondition { get; set; } = 1;
+    public bool EnableMergeNearbyRecords { get; set; } = true;
 }

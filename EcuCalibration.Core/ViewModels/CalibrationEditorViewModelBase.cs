@@ -233,6 +233,11 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _autoFuelMapFuelOutputChannel = string.Empty;
     [ObservableProperty] private string _autoFuelTpsFuelOutputChannel = string.Empty;
     [ObservableProperty] private string _autoFuelBaroRefChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelO2Channel = string.Empty;
+    [ObservableProperty] private string _autoFuelClosedLoopFlagChannel = string.Empty;
+    [ObservableProperty] private string _autoFuelActiveSourceText = string.Empty;
+    [ObservableProperty] private SteadyPointRecord? _selectedAutoFuelRecord;
+    public ObservableCollection<SteadyPointRecord> AutoFuelRecords { get; } = new();
     [ObservableProperty] private string _autoFuelDualTableDiffDisplay = string.Empty;
     [ObservableProperty] private bool _isAutoFuelDualTableDiffExceeded;
     [ObservableProperty]
@@ -263,24 +268,35 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(IsAutoFuelAfrMode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelO2Mode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelVarAlignMode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelHybridMode))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelSingleSourceChannelVisible))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelTargetLambdaVisible))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelO2ForceOpenLoopWarningVisible))]
+    [NotifyPropertyChangedFor(nameof(AutoFuelO2ForceOpenLoopWarningText))]
     private int _autoFuelSourceModeIndex = 0;
-    public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0;
-    public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1;
+    public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3;
+    public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1 || AutoFuelSourceModeIndex == 3;
     public bool IsAutoFuelVarAlignMode => AutoFuelSourceModeIndex == 2;
-    public bool IsAutoFuelSingleSourceChannelVisible => AutoFuelSourceModeIndex != 2;
-    public bool IsAutoFuelTargetLambdaVisible => AutoFuelSourceModeIndex == 0;
+    public bool IsAutoFuelHybridMode => AutoFuelSourceModeIndex == 3;
+    public bool IsAutoFuelSingleSourceChannelVisible => AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 1;
+    public bool IsAutoFuelTargetLambdaVisible => AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
     private int _autoFuelWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
-    public bool IsAutoFuelStoichVisible => AutoFuelSourceModeIndex == 0 && AutoFuelWidebandUnitIndex == 0;
+    public bool IsAutoFuelStoichVisible => (AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3) && AutoFuelWidebandUnitIndex == 0;
+    public bool IsAutoFuelO2ForceOpenLoopWarningVisible => (AutoFuelSourceModeIndex == 1 || AutoFuelSourceModeIndex == 3) && EnableO2TempOverride;
+    public string AutoFuelO2ForceOpenLoopWarningText => AutoFuelSourceModeIndex == 3
+        ? "⚠️ 強制開迴路啟用中，將僅使用外部 AFR"
+        : "⚠️ 目前強制開迴路啟用中，O2 修正將無作用";
     [ObservableProperty] private string _o2ClosedLoopTempParam = string.Empty;
     [ObservableProperty] private string _o2TempCurrentValueDisplay = "—";
     [ObservableProperty] private double _o2ForceOpenLoopTempC = 140.0;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
+    [NotifyPropertyChangedFor(nameof(SteadyO2ForceOpenLoopWarningText))]
+    [NotifyPropertyChangedFor(nameof(IsAutoFuelO2ForceOpenLoopWarningVisible))]
+    [NotifyPropertyChangedFor(nameof(AutoFuelO2ForceOpenLoopWarningText))]
     private bool _enableO2TempOverride = false;
     [ObservableProperty] private bool _isEcuO2ClosedLoopEnabled = true;
 
@@ -309,7 +325,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     // =========================================================================
     // 定速多點標定（動力計/坡度）
     // =========================================================================
-    [ObservableProperty] private int _steadyModeIndex = 0; // 0=多點聯立, 1=單點自動, 2=手動逐點
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSteadySinglePointControlsEnabled))]
+    private int _steadyModeIndex = 0; // 0=多點聯立, 1=單點自動, 2=手動逐點
+    public bool IsSteadySinglePointControlsEnabled => SteadyModeIndex != 0;
+    [ObservableProperty] private bool _enableSameConditionLimit = true;
+    [ObservableProperty] private int _maxRecordsPerCondition = 1;
+    [ObservableProperty] private bool _enableMergeNearbyRecords = true;
     [ObservableProperty] private int _steadySingleWeightRuleIndex = 0; // 0=比例分配, 1=權重正規化投影
     [ObservableProperty] private double _steadyLambda = 0.05;
     [ObservableProperty] private double _steadyHoldSec = 2.0;
@@ -326,19 +348,28 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(IsSteadyAfrMode))]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2Mode))]
     [NotifyPropertyChangedFor(nameof(IsSteadyVarAlignMode))]
+    [NotifyPropertyChangedFor(nameof(IsSteadyHybridMode))]
     [NotifyPropertyChangedFor(nameof(IsSteadySingleSourceChannelVisible))]
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
+    [NotifyPropertyChangedFor(nameof(SteadyO2ForceOpenLoopWarningText))]
     private int _steadyErrorSourceModeIndex = 0;
-    public bool IsSteadyAfrMode => SteadyErrorSourceModeIndex == 0;
-    public bool IsSteadyO2Mode => SteadyErrorSourceModeIndex == 1;
+    public bool IsSteadyAfrMode => SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 3;
+    public bool IsSteadyO2Mode => SteadyErrorSourceModeIndex == 1 || SteadyErrorSourceModeIndex == 3;
     public bool IsSteadyVarAlignMode => SteadyErrorSourceModeIndex == 2;
-    public bool IsSteadySingleSourceChannelVisible => SteadyErrorSourceModeIndex != 2;
+    public bool IsSteadyHybridMode => SteadyErrorSourceModeIndex == 3;
+    public bool IsSteadySingleSourceChannelVisible => SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 1;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
     private int _steadyWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
-    public bool IsSteadyStoichVisible => SteadyErrorSourceModeIndex == 0 && SteadyWidebandUnitIndex == 0;
-    public bool IsSteadyO2ForceOpenLoopWarningVisible => IsSteadyO2Mode && EnableO2TempOverride;
+    public bool IsSteadyStoichVisible => (SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 3) && SteadyWidebandUnitIndex == 0;
+    public bool IsSteadyO2ForceOpenLoopWarningVisible => (SteadyErrorSourceModeIndex == 1 || SteadyErrorSourceModeIndex == 3) && EnableO2TempOverride;
+    public string SteadyO2ForceOpenLoopWarningText => SteadyErrorSourceModeIndex == 3
+        ? "⚠️ 強制開迴路啟用中，將僅使用外部 AFR"
+        : "⚠️ 目前強制開迴路啟用中，O2 修正將無作用";
+    [ObservableProperty] private string _steadyO2Channel = string.Empty;
+    [ObservableProperty] private string _steadyClosedLoopFlagChannel = string.Empty;
+    [ObservableProperty] private string _steadyActiveSourceText = string.Empty;
     [ObservableProperty] private string _steadyErrorChannel = "AFR_NTK_415";
     [ObservableProperty] private int _steadyO2CalcModeIndex = 0;
     [ObservableProperty] private double _steadyO2TargetRef = 1.000;
@@ -431,6 +462,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     partial void OnSteadyTargetMinPctChanged(double value) => RefreshSteadyRecordsTargetBand();
 
     partial void OnSteadyTargetMaxPctChanged(double value) => RefreshSteadyRecordsTargetBand();
+
+    partial void OnEnableMergeNearbyRecordsChanged(bool value) => AutoRefreshSteadyPreviewIfModeA();
 
     protected void RefreshSteadyRecordsTargetBand()
     {
@@ -804,6 +837,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelMapFuelOutputChannel = AutoFuelMapFuelOutputChannel,
             AutoFuelTpsFuelOutputChannel = AutoFuelTpsFuelOutputChannel,
             AutoFuelBaroRefChannel = AutoFuelBaroRefChannel,
+            AutoFuelO2Channel = AutoFuelO2Channel,
+            AutoFuelClosedLoopFlagChannel = AutoFuelClosedLoopFlagChannel,
             KrkteModeIndex = KrkteModeIndex,
             KrkteO2CalcModeIndex = KrkteO2CalcModeIndex,
             KrkteTargetAfr = KrkteTargetAfr,
@@ -853,7 +888,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadySecondaryYChannel = SteadySecondaryYChannel,
             SteadyMapFuelOutputChannel = SteadyMapFuelOutputChannel,
             SteadyTpsFuelOutputChannel = SteadyTpsFuelOutputChannel,
-            SteadyBaroRefChannel = SteadyBaroRefChannel
+            SteadyBaroRefChannel = SteadyBaroRefChannel,
+            SteadyO2Channel = SteadyO2Channel,
+            SteadyClosedLoopFlagChannel = SteadyClosedLoopFlagChannel,
+            EnableSameConditionLimit = EnableSameConditionLimit,
+            MaxRecordsPerCondition = Math.Max(1, MaxRecordsPerCondition),
+            EnableMergeNearbyRecords = EnableMergeNearbyRecords
         };
 
         foreach (var slot in KpiSlots)
@@ -1008,6 +1048,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelMapFuelOutputChannel = profile.AutoFuelMapFuelOutputChannel ?? string.Empty;
             AutoFuelTpsFuelOutputChannel = profile.AutoFuelTpsFuelOutputChannel ?? string.Empty;
             AutoFuelBaroRefChannel = profile.AutoFuelBaroRefChannel ?? string.Empty;
+            AutoFuelO2Channel = profile.AutoFuelO2Channel ?? string.Empty;
+            AutoFuelClosedLoopFlagChannel = profile.AutoFuelClosedLoopFlagChannel ?? string.Empty;
 
             KrkteModeIndex = profile.KrkteModeIndex;
             KrkteO2CalcModeIndex = profile.KrkteO2CalcModeIndex;
@@ -1074,6 +1116,11 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadyMapFuelOutputChannel = profile.SteadyMapFuelOutputChannel ?? string.Empty;
             SteadyTpsFuelOutputChannel = profile.SteadyTpsFuelOutputChannel ?? string.Empty;
             SteadyBaroRefChannel = profile.SteadyBaroRefChannel ?? string.Empty;
+            SteadyO2Channel = profile.SteadyO2Channel ?? string.Empty;
+            SteadyClosedLoopFlagChannel = profile.SteadyClosedLoopFlagChannel ?? string.Empty;
+            EnableSameConditionLimit = profile.EnableSameConditionLimit;
+            MaxRecordsPerCondition = profile.MaxRecordsPerCondition > 0 ? profile.MaxRecordsPerCondition : 1;
+            EnableMergeNearbyRecords = profile.EnableMergeNearbyRecords;
             RefreshSteadyRecordsTargetBand();
 
             AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";
@@ -1312,6 +1359,85 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     }
 
     [RelayCommand]
+    private void CopySteadyRecords()
+    {
+        if (SteadyCalibrator.Records.Count == 0)
+        {
+            StatusMessage = "定速紀錄清單目前為空，無可複製內容。";
+            return;
+        }
+        Clipboard.SetText(SteadyRecordExportHelper.FormatRecordsAsTsv(SteadyCalibrator.Records, isAutoFuel: false));
+        StatusMessage = $"已複製 {SteadyCalibrator.Records.Count} 筆定速紀錄至剪貼簿（TSV 格式，可直接貼上 Excel）";
+    }
+
+    [RelayCommand]
+    private void ExportSteadyRecordsCsv()
+    {
+        if (SteadyCalibrator.Records.Count == 0)
+        {
+            StatusMessage = "定速紀錄清單目前為空，無可匯出內容。";
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "匯出定速多點標定紀錄 (CSV)",
+            Filter = "CSV 檔案 (*.csv)|*.csv",
+            FileName = $"SteadyPoints_{DateTime.Now:yyyyMMdd_HHmm}.csv"
+        };
+        if (dlg.ShowDialog() != true) return;
+        File.WriteAllText(dlg.FileName, SteadyRecordExportHelper.FormatRecordsAsCsv(SteadyCalibrator.Records, isAutoFuel: false), new System.Text.UTF8Encoding(true));
+        StatusMessage = $"已匯出 {SteadyCalibrator.Records.Count} 筆定速紀錄至 {Path.GetFileName(dlg.FileName)}";
+    }
+
+    [RelayCommand]
+    private void DeleteSelectedAutoFuelRecord()
+    {
+        if (SelectedAutoFuelRecord == null) return;
+        AutoFuelRecords.Remove(SelectedAutoFuelRecord);
+        SelectedAutoFuelRecord = null;
+        StatusMessage = $"已刪除選取自動標定紀錄（剩餘 {AutoFuelRecords.Count} 筆）";
+    }
+
+    [RelayCommand]
+    private void ClearAutoFuelRecords()
+    {
+        AutoFuelRecords.Clear();
+        SelectedAutoFuelRecord = null;
+        StatusMessage = "已清空自動基礎油量標定紀錄清單";
+    }
+
+    [RelayCommand]
+    private void CopyAutoFuelRecords()
+    {
+        if (AutoFuelRecords.Count == 0)
+        {
+            StatusMessage = "自動標定紀錄清單目前為空，無可複製內容。";
+            return;
+        }
+        Clipboard.SetText(SteadyRecordExportHelper.FormatRecordsAsTsv(AutoFuelRecords, isAutoFuel: true));
+        StatusMessage = $"已複製 {AutoFuelRecords.Count} 筆自動標定紀錄至剪貼簿（TSV 格式，可直接貼上 Excel）";
+    }
+
+    [RelayCommand]
+    private void ExportAutoFuelRecordsCsv()
+    {
+        if (AutoFuelRecords.Count == 0)
+        {
+            StatusMessage = "自動標定紀錄清單目前為空，無可匯出內容。";
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "匯出自動基礎油量標定紀錄 (CSV)",
+            Filter = "CSV 檔案 (*.csv)|*.csv",
+            FileName = $"AutoFuelLog_{DateTime.Now:yyyyMMdd_HHmm}.csv"
+        };
+        if (dlg.ShowDialog() != true) return;
+        File.WriteAllText(dlg.FileName, SteadyRecordExportHelper.FormatRecordsAsCsv(AutoFuelRecords, isAutoFuel: true), new System.Text.UTF8Encoding(true));
+        StatusMessage = $"已匯出 {AutoFuelRecords.Count} 筆自動標定紀錄至 {Path.GetFileName(dlg.FileName)}";
+    }
+
+    [RelayCommand]
     private void SolveSteadyLeastSquares() => RunSteadyRidgeSolve(updateBanner: true);
 
     private void RunSteadyRidgeSolve(bool updateBanner)
@@ -1328,7 +1454,11 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         int rows = curMap.GetLength(0);
         int cols = curMap.GetLength(1);
         SteadyCalibrator.EnsureSnapshot(meta.Name, curMap);
-        SteadyCalibrator.SolveRidgeLeastSquares(rows, cols, SteadyLambda, SteadyMaxTotalTrimPct);
+        SteadyCalibrator.SolveRidgeLeastSquares(
+            rows, cols, SteadyLambda, SteadyMaxTotalTrimPct,
+            EnableMergeNearbyRecords, meta.AxisX, meta.AxisY,
+            SteadyXTol, SteadyYTol,
+            (AxisToleranceMode)SteadyXTolModeIndex, (AxisToleranceMode)SteadyYTolModeIndex);
         RefreshSteadyRecordsTargetBand();
         RebuildSteadyMapPreviewView();
 
@@ -1339,8 +1469,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 .Select(r => Math.Abs(r.PredictedResidualPct!.Value))
                 .ToList();
             int activeCount = SteadyCalibrator.Records.Count(r => r.IsEnabled);
+            int eqCount = SteadyCalibrator.LastSolvedEquationCount;
+            string eqText = EnableMergeNearbyRecords && eqCount != activeCount
+                ? $"原始 {activeCount} 筆 → 合併為 {eqCount} 組"
+                : $"參與 {activeCount} 筆定速點";
             double avgAbsRes = resList.Count > 0 ? resList.Average() : 0;
-            SteadyStatusBanner = $"🧮 聯立求解完成（參與 {activeCount} 筆定速點，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
+            SteadyStatusBanner = $"🧮 聯立求解完成（{eqText}，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
         }
     }
 

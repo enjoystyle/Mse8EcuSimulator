@@ -88,19 +88,36 @@ public sealed class SteadyPointRecord : INotifyPropertyChanged
                                   !BilinearLeastSquaresCalibrator.IsWithinTargetBand(DualTableDiffPct.Value, lowerPct, upperPct);
     }
 
+    public string ErrorSourceTag { get; init; } = string.Empty;
+    public string ErrorSourceDisplay => string.IsNullOrWhiteSpace(ErrorSourceTag) ? "—" : ErrorSourceTag;
     public string Timestamp { get; init; } = string.Empty;
     public double X { get; init; }
     public double Y { get; init; }
     public double? SecondaryY { get; init; }
+    public string SecondaryYDisplay => SecondaryY.HasValue ? SecondaryY.Value.ToString("G5") : "—";
     public double MeasuredValue { get; init; }
     public double TargetValue { get; init; }
     public double ErrorPct { get; init; }
+    public double? AfrOrLambdaValue { get; init; }
+    public string AfrOrLambdaDisplay => AfrOrLambdaValue.HasValue ? AfrOrLambdaValue.Value.ToString("F3") : "—";
+    public double? TargetLambdaValue { get; init; }
+    public string TargetLambdaDisplay => TargetLambdaValue.HasValue ? TargetLambdaValue.Value.ToString("F3") : "—";
+    public double? O2CorrectionValue { get; init; }
+    public string O2CorrectionDisplay => O2CorrectionValue.HasValue ? O2CorrectionValue.Value.ToString("F4") : "—";
+    public double? BaroPressureValue { get; init; }
+    public string BaroPressureDisplay => BaroPressureValue.HasValue ? BaroPressureValue.Value.ToString("F2") : "—";
     public double? MapFuelOutput { get; init; }
+    public string MapFuelOutputDisplay => MapFuelOutput.HasValue ? MapFuelOutput.Value.ToString("F4") : "—";
     public double? TpsFuelOutput { get; init; }
+    public string TpsFuelOutputDisplay => TpsFuelOutput.HasValue ? TpsFuelOutput.Value.ToString("F4") : "—";
     public double? DualTableDiffPct { get; init; }
     public string DualTableDiffDisplay => DualTableDiffPct.HasValue
         ? $"{DualTableDiffPct.Value:+0.00;-0.00;0.00}%"
         : "—";
+    public double? CoolantTemp { get; init; }
+    public string CoolantTempDisplay => CoolantTemp.HasValue ? CoolantTemp.Value.ToString("F1") : "—";
+    public string ActionNote { get; init; } = string.Empty;
+    public string ActionNoteDisplay => string.IsNullOrWhiteSpace(ActionNote) ? "—" : ActionNote;
     public IReadOnlyList<BilinearNeighbor> Neighbors { get; init; } = Array.Empty<BilinearNeighbor>();
 
     public double? PredictedResidualPct
@@ -146,7 +163,11 @@ public sealed class BilinearLeastSquaresCalibrator
     private double _auxSum;
     private int _valCount;
     private bool _capturedInCurrentHold;
+    private int _sameConditionRecordedCount;
+    private bool? _lastClosedLoopFlag;
 
+    public bool IsCurrentConditionLimitReached { get; private set; }
+    public int LastSolvedEquationCount { get; private set; }
     public double[,]? LastSolvedDeltaPct { get; private set; }
     public double[,]? LastAccumulatedWeight { get; private set; }
     public double[,]? LastProjectedValueMap { get; private set; }
@@ -201,6 +222,9 @@ public sealed class BilinearLeastSquaresCalibrator
         _auxSum = 0;
         _valCount = 0;
         _capturedInCurrentHold = false;
+        _sameConditionRecordedCount = 0;
+        _lastClosedLoopFlag = null;
+        IsCurrentConditionLimitReached = false;
     }
 
     /// <summary>
@@ -321,11 +345,22 @@ public sealed class BilinearLeastSquaresCalibrator
         out double avgAuxVal,
         out double progressSec,
         AxisToleranceMode xTolMode = AxisToleranceMode.Absolute,
-        AxisToleranceMode yTolMode = AxisToleranceMode.Absolute)
+        AxisToleranceMode yTolMode = AxisToleranceMode.Absolute,
+        bool enableSameConditionLimit = false,
+        int maxRecordsPerCondition = 1,
+        bool? currentClosedLoopFlag = null)
     {
         avgMeasured = measuredVal;
         avgAuxVal = auxVal;
+        int limit = Math.Max(1, maxRecordsPerCondition);
+
+        // 混合模式防呆：穩態期間若閉迴路旗標狀態改變 (0 ↔ 1)，立即重置計時與緩衝避免混算兩種來源
+        bool clChanged = currentClosedLoopFlag.HasValue && _lastClosedLoopFlag.HasValue &&
+                         currentClosedLoopFlag.Value != _lastClosedLoopFlag.Value;
+        _lastClosedLoopFlag = currentClosedLoopFlag;
+
         if (_valCount == 0 ||
+            clChanged ||
             !AxisToleranceHelper.IsWithinTolerance(x, _anchorX, xTol, xTolMode) ||
             !AxisToleranceHelper.IsWithinTolerance(y, _anchorY, yTol, yTolMode))
         {
@@ -336,6 +371,18 @@ public sealed class BilinearLeastSquaresCalibrator
             _auxSum = 0;
             _valCount = 0;
             _capturedInCurrentHold = false;
+            if (!clChanged)
+            {
+                _sameConditionRecordedCount = 0;
+                IsCurrentConditionLimitReached = false;
+            }
+        }
+
+        if (enableSameConditionLimit && _sameConditionRecordedCount >= limit)
+        {
+            IsCurrentConditionLimitReached = true;
+            progressSec = _holdElapsedSec;
+            return false;
         }
 
         _valSum += measuredVal;
@@ -349,7 +396,26 @@ public sealed class BilinearLeastSquaresCalibrator
         if (!_capturedInCurrentHold && _holdElapsedSec >= Math.Max(0.3, holdSec))
         {
             _capturedInCurrentHold = true;
+            _sameConditionRecordedCount++;
+            if (enableSameConditionLimit && _sameConditionRecordedCount >= limit)
+            {
+                IsCurrentConditionLimitReached = true;
+            }
+            else if (!enableSameConditionLimit)
+            {
+                // 未啟用上限時維持舊行為：同一次停留僅觸發 1 次，離開或重置後可再記
+            }
             return true;
+        }
+
+        if (_capturedInCurrentHold && enableSameConditionLimit && _sameConditionRecordedCount < limit)
+        {
+            // 已記錄一筆但尚未達同工況上限：重置積分窗繼續累積下一筆
+            _holdElapsedSec = 0;
+            _valSum = 0;
+            _auxSum = 0;
+            _valCount = 0;
+            _capturedInCurrentHold = false;
         }
 
         return false;
@@ -357,12 +423,20 @@ public sealed class BilinearLeastSquaresCalibrator
 
     /// <summary>
     /// 模式 A：阻尼最小二乘法聯立求解 min Σ(W_k * Δc - E_k)^2 + λ * Σ(Δc_i)^2。
+    /// 支援求解前合併相近座標紀錄為單一等價方程式（不修改原始 Records 清單）。
     /// </summary>
     public (double[,] DeltaPct, double[,] AccumWeight) SolveRidgeLeastSquares(
         int rows,
         int cols,
         double lambda,
-        double maxTotalTrimPct)
+        double maxTotalTrimPct,
+        bool mergeNearby = false,
+        double[]? axisX = null,
+        double[]? axisY = null,
+        double xTol = 0,
+        double yTol = 0,
+        AxisToleranceMode xTolMode = AxisToleranceMode.Absolute,
+        AxisToleranceMode yTolMode = AxisToleranceMode.Absolute)
     {
         var deltaPct = new double[rows, cols];
         var accumWeight = new double[rows, cols];
@@ -371,15 +445,64 @@ public sealed class BilinearLeastSquaresCalibrator
         {
             foreach (var r in Records)
                 r.PredictedResidualPct = null;
+            LastSolvedEquationCount = 0;
             LastSolvedDeltaPct = deltaPct;
             LastAccumulatedWeight = accumWeight;
             return (deltaPct, accumWeight);
         }
 
+        List<SteadyPointRecord> solveSet;
+        if (mergeNearby && axisX != null && axisY != null && axisX.Length > 0 && axisY.Length > 0)
+        {
+            var clusters = new List<List<SteadyPointRecord>>();
+            foreach (var rec in enabled)
+            {
+                List<SteadyPointRecord>? matched = null;
+                foreach (var cl in clusters)
+                {
+                    double avgX = cl.Average(p => p.X);
+                    double avgY = cl.Average(p => p.Y);
+                    if (AxisToleranceHelper.IsWithinTolerance(rec.X, avgX, xTol, xTolMode) &&
+                        AxisToleranceHelper.IsWithinTolerance(rec.Y, avgY, yTol, yTolMode))
+                    {
+                        matched = cl;
+                        break;
+                    }
+                }
+                if (matched != null)
+                    matched.Add(rec);
+                else
+                    clusters.Add(new List<SteadyPointRecord> { rec });
+            }
+
+            solveSet = new List<SteadyPointRecord>(clusters.Count);
+            foreach (var cl in clusters)
+            {
+                double avgX = cl.Average(p => p.X);
+                double avgY = cl.Average(p => p.Y);
+                double avgErr = cl.Average(p => p.ErrorPct);
+                var nb = ComputeBilinearNeighbors(axisX, axisY, avgX, avgY);
+                if (nb.Count == 0) continue;
+                solveSet.Add(new SteadyPointRecord
+                {
+                    X = avgX,
+                    Y = avgY,
+                    ErrorPct = avgErr,
+                    Neighbors = nb
+                });
+            }
+        }
+        else
+        {
+            solveSet = enabled;
+        }
+
+        LastSolvedEquationCount = solveSet.Count;
+
         // 只針對有參與計算的格點建立稠密小矩陣 (通常數十格以內)
         var cellToIdx = new Dictionary<(int Row, int Col), int>();
         var idxToCell = new List<(int Row, int Col)>();
-        foreach (var rec in enabled)
+        foreach (var rec in solveSet)
         {
             foreach (var n in rec.Neighbors)
             {
@@ -409,7 +532,7 @@ public sealed class BilinearLeastSquaresCalibrator
         for (int i = 0; i < m; i++)
             a[i, i] = reg;
 
-        foreach (var rec in enabled)
+        foreach (var rec in solveSet)
         {
             foreach (var ni in rec.Neighbors)
             {
@@ -724,5 +847,93 @@ public sealed class BilinearLeastSquaresCalibrator
             x[i] = Math.Abs(a[i, i]) > 1e-12 ? sum / a[i, i] : 0.0;
         }
         return x;
+    }
+}
+
+public static class SteadyRecordExportHelper
+{
+    private static readonly string[] SteadyHeaders =
+    {
+        "勾選", "狀態", "來源", "時間", "X軸", "Y軸", "副Y軸",
+        "誤差%", "預估殘差%", "AFR/實測λ", "目標λ", "O2修正", "大氣壓",
+        "負壓油量輸出", "開度油量輸出", "雙表差異%", "水溫", "主要鄰格權重"
+    };
+
+    private static readonly string[] AutoFuelHeaders =
+    {
+        "來源", "時間", "X軸", "Y軸", "副Y軸",
+        "誤差%", "AFR/實測λ", "目標λ", "O2修正", "大氣壓",
+        "負壓油量輸出", "開度油量輸出", "雙表差異%", "水溫", "修正量%/狀態"
+    };
+
+    public static string FormatRecordsAsTsv(IEnumerable<SteadyPointRecord> records, bool isAutoFuel) =>
+        FormatDelimited(records, isAutoFuel, "\t", escapeCsv: false);
+
+    public static string FormatRecordsAsCsv(IEnumerable<SteadyPointRecord> records, bool isAutoFuel) =>
+        FormatDelimited(records, isAutoFuel, ",", escapeCsv: true);
+
+    private static string FormatDelimited(IEnumerable<SteadyPointRecord> records, bool isAutoFuel, string sep, bool escapeCsv)
+    {
+        var sb = new System.Text.StringBuilder();
+        var headers = isAutoFuel ? AutoFuelHeaders : SteadyHeaders;
+        sb.AppendLine(string.Join(sep, headers.Select(h => Escape(h, escapeCsv))));
+
+        foreach (var r in records)
+        {
+            string err = r.ErrorPct.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture);
+            string[] cols = isAutoFuel
+                ? new[]
+                {
+                    r.ErrorSourceDisplay,
+                    r.Timestamp,
+                    r.X.ToString("G6", System.Globalization.CultureInfo.InvariantCulture),
+                    r.Y.ToString("G6", System.Globalization.CultureInfo.InvariantCulture),
+                    r.SecondaryYDisplay,
+                    err,
+                    r.AfrOrLambdaDisplay,
+                    r.TargetLambdaDisplay,
+                    r.O2CorrectionDisplay,
+                    r.BaroPressureDisplay,
+                    r.MapFuelOutputDisplay,
+                    r.TpsFuelOutputDisplay,
+                    r.DualTableDiffDisplay,
+                    r.CoolantTempDisplay,
+                    r.ActionNoteDisplay
+                }
+                : new[]
+                {
+                    r.IsEnabled ? "1" : "0",
+                    r.TargetBandStatusText,
+                    r.ErrorSourceDisplay,
+                    r.Timestamp,
+                    r.X.ToString("G6", System.Globalization.CultureInfo.InvariantCulture),
+                    r.Y.ToString("G6", System.Globalization.CultureInfo.InvariantCulture),
+                    r.SecondaryYDisplay,
+                    err,
+                    r.PredictedResidualDisplay,
+                    r.AfrOrLambdaDisplay,
+                    r.TargetLambdaDisplay,
+                    r.O2CorrectionDisplay,
+                    r.BaroPressureDisplay,
+                    r.MapFuelOutputDisplay,
+                    r.TpsFuelOutputDisplay,
+                    r.DualTableDiffDisplay,
+                    r.CoolantTempDisplay,
+                    r.NeighborsSummary
+                };
+            sb.AppendLine(string.Join(sep, cols.Select(c => Escape(c, escapeCsv))));
+        }
+
+        return sb.ToString();
+    }
+
+    private static string Escape(string val, bool escapeCsv)
+    {
+        if (!escapeCsv)
+            return val.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+
+        if (val.Contains(',') || val.Contains('"') || val.Contains('\r') || val.Contains('\n'))
+            return $"\"{val.Replace("\"", "\"\"")}\"";
+        return val;
     }
 }

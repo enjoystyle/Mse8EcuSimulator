@@ -326,20 +326,46 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         var meta = _target.GetParameterMetadata(SteadyTargetMapName.Trim());
         double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
         double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
+
+        bool isHybrid = SteadyErrorSourceModeIndex == 3;
+        bool? clFlag = null;
+        if (isHybrid && !string.IsNullOrWhiteSpace(SteadyClosedLoopFlagChannel))
+        {
+            double? clv = tryReadChannel(SteadyClosedLoopFlagChannel);
+            if (clv.HasValue) clFlag = clv.Value != 0.0;
+        }
+        bool useO2Now = SteadyErrorSourceModeIndex == 1 || (isHybrid && clFlag == true);
+        string srcTag = SteadyErrorSourceModeIndex switch
+        {
+            1 => "O2",
+            2 => "目標對齊",
+            3 => useO2Now ? "O2" : "AFR",
+            _ => "AFR"
+        };
+        SteadyActiveSourceText = isHybrid
+            ? (clFlag.HasValue ? (useO2Now ? "目前使用：O2 閉迴路" : "目前使用：外部 AFR") : "⚠️ 請填寫並讀取閉迴路旗標變數")
+            : string.Empty;
+
         double measured = SteadyErrorSourceModeIndex == 2
             ? (tryReadChannel(SteadyCurrentCalcChannel) ?? 0.0)
-            : (tryReadChannel(SteadyErrorChannel)
-                ?? (SteadyErrorSourceModeIndex == 0
-                    ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
-                    : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0)));
+            : useO2Now
+                ? (tryReadChannel(isHybrid ? SteadyO2Channel : SteadyErrorChannel) ?? (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0))
+                : (tryReadChannel(SteadyErrorChannel) ?? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist));
 
-        double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
-        double errPct = ComputeSteadyErrorPct(measured, targetVal);
+        double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel, useO2Now);
+        double errPct = ComputeSteadyErrorPct(measured, targetVal, useO2Now);
         string bandTag = BilinearLeastSquaresCalibrator.IsWithinTargetBand(errPct, SteadyTargetMinPct, SteadyTargetMaxPct) ? " [已達標]" : string.Empty;
-        SteadyLiveReadout = $"X={x:G5} | Y={y:G5} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
+        SteadyLiveReadout = $"[{srcTag}] X={x:G5} | Y={y:G5} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
 
         if (!IsAutoSteadyDetecting)
             return;
+
+        if (isHybrid && !clFlag.HasValue)
+        {
+            SteadyCalibrator.ResetSteadyBuffer();
+            SteadyStatusBanner = "⚠️ 混合模式需填寫並讀取「閉迴路旗標變數」，暫停採樣／積分";
+            return;
+        }
 
         double? fc = tryReadChannel(SteadyFuelCutChannel);
         if (fc.HasValue && fc.Value != 0.0)
@@ -357,7 +383,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             return;
         }
 
-        if (SteadyErrorSourceModeIndex == 0)
+        if (!useO2Now && SteadyErrorSourceModeIndex != 2)
         {
             bool ready = SteadyWidebandUnitIndex == 0
                 ? (measured >= 8.5 && measured <= 22.0)
@@ -382,7 +408,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         if (SteadyCalibrator.TickSteadyMonitor(
             x, y, measured, targetVal, SteadyXTol, SteadyYTol, SteadyHoldSec, 0.2,
             out double avgMeasured, out double avgTargetVal, out double progSec,
-            (AxisToleranceMode)SteadyXTolModeIndex, (AxisToleranceMode)SteadyYTolModeIndex))
+            (AxisToleranceMode)SteadyXTolModeIndex, (AxisToleranceMode)SteadyYTolModeIndex,
+            EnableSameConditionLimit, Math.Max(1, MaxRecordsPerCondition),
+            isHybrid ? clFlag : null))
         {
             var rec = BuildSteadyPointFromLive(
                 tryReadChannel,
@@ -400,17 +428,21 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (SteadyModeIndex == 1)
                 ApplySingleSteadyPointToMap(rec, "單點穩態權重自動寫入");
             else
-                SteadyStatusBanner = $"🟢 自動記錄定速點 [X={rec.X:G5}, Y={rec.Y:G5}] 誤差 {rec.ErrorPct:+0.00;-0.00;0.00}%（共 {SteadyCalibrator.Records.Count} 筆）";
+                SteadyStatusBanner = $"🟢 自動記錄定速點 [{rec.ErrorSourceDisplay}] [X={rec.X:G5}, Y={rec.Y:G5}] 誤差 {rec.ErrorPct:+0.00;-0.00;0.00}%（共 {SteadyCalibrator.Records.Count} 筆）";
+        }
+        else if (SteadyCalibrator.IsCurrentConditionLimitReached)
+        {
+            SteadyStatusBanner = $"⏸ 已達同工況上限（最多 {Math.Max(1, MaxRecordsPerCondition)} 筆），離開該 X/Y 容許範圍後才重新記錄";
         }
         else if (progSec > 0)
         {
-            SteadyStatusBanner = $"🟡 定速穩態積分中 ({progSec:F1}/{SteadyHoldSec:F1}s) | X={x:G5}, Y={y:G5} | 誤差={errPct:+0.00;-0.00;0.00}%";
+            SteadyStatusBanner = $"🟡 定速穩態積分中 [{srcTag}] ({progSec:F1}/{SteadyHoldSec:F1}s) | X={x:G5}, Y={y:G5} | 誤差={errPct:+0.00;-0.00;0.00}%";
         }
     }
 
-    private double ComputeSteadyTargetValue(double x, double y, CalibrationParameter? fuelMeta, Func<string?, double?> tryReadChannel)
+    private double ComputeSteadyTargetValue(double x, double y, CalibrationParameter? fuelMeta, Func<string?, double?> tryReadChannel, bool useO2Now)
     {
-        if (SteadyErrorSourceModeIndex == 1)
+        if (useO2Now)
             return SteadyO2TargetRef;
         if (SteadyErrorSourceModeIndex == 2)
             return tryReadChannel(SteadyTargetRefChannel) ?? 0.0;
@@ -431,9 +463,9 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         return SteadyWidebandUnitIndex == 0 ? targetLam * SteadyStoichAfr : targetLam;
     }
 
-    private double ComputeSteadyErrorPct(double measuredVal, double targetVal)
+    private double ComputeSteadyErrorPct(double measuredVal, double targetVal, bool useO2Now)
     {
-        if (SteadyErrorSourceModeIndex == 1)
+        if (useO2Now)
         {
             return SteadyO2CalcModeIndex == 1
                 ? measuredVal - targetVal
@@ -463,28 +495,67 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             return null;
         }
 
+        bool isHybrid = SteadyErrorSourceModeIndex == 3;
+        bool? clFlag = null;
+        if (isHybrid && !string.IsNullOrWhiteSpace(SteadyClosedLoopFlagChannel))
+        {
+            double? clv = tryReadChannel(SteadyClosedLoopFlagChannel);
+            if (clv.HasValue) clFlag = clv.Value != 0.0;
+        }
+        bool useO2Now = SteadyErrorSourceModeIndex == 1 || (isHybrid && clFlag == true);
+        string srcTag = SteadyErrorSourceModeIndex switch
+        {
+            1 => "O2",
+            2 => "目標對齊",
+            3 => useO2Now ? "O2" : "AFR",
+            _ => "AFR"
+        };
+
         double x = tryReadChannel(SteadyXChannel) ?? _incaLiveState.nmot_w;
         double y = tryReadChannel(SteadyYChannel) ?? _incaLiveState.rl_w;
         double measured = overrideMeasured ?? (SteadyErrorSourceModeIndex == 2
             ? (tryReadChannel(SteadyCurrentCalcChannel) ?? 0.0)
-            : (tryReadChannel(SteadyErrorChannel)
-                ?? (SteadyErrorSourceModeIndex == 0
-                    ? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)
-                    : (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0))));
+            : useO2Now
+                ? (tryReadChannel(isHybrid ? SteadyO2Channel : SteadyErrorChannel) ?? (SteadyO2CalcModeIndex == 1 ? 0.0 : 1.0))
+                : (tryReadChannel(SteadyErrorChannel) ?? (SteadyWidebandUnitIndex == 0 ? _incaLiveState.lambda_ist * SteadyStoichAfr : _incaLiveState.lambda_ist)));
 
-        double targetVal = overrideTarget ?? ComputeSteadyTargetValue(x, y, meta, tryReadChannel);
-        double errPct = ComputeSteadyErrorPct(measured, targetVal);
+        double targetVal = overrideTarget ?? ComputeSteadyTargetValue(x, y, meta, tryReadChannel, useO2Now);
+        double errPct = ComputeSteadyErrorPct(measured, targetVal, useO2Now);
         var neighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(meta.AxisX, meta.AxisY, x, y);
 
         double? secondaryY = tryReadChannel(SteadySecondaryYChannel);
         double? mapFuelOut = tryReadChannel(SteadyMapFuelOutputChannel);
         double? tpsFuelOut = tryReadChannel(SteadyTpsFuelOutputChannel);
+        double? coolantTemp = tryReadChannel(SteadyTempChannel);
+        double? baroVal = tryReadChannel(SteadyBaroRefChannel);
+        double? afrOrLamVal = SteadyErrorSourceModeIndex != 1
+            ? tryReadChannel(SteadyErrorChannel)
+            : null;
+        double? o2CorrVal = !string.IsNullOrWhiteSpace(SteadyO2Channel)
+            ? tryReadChannel(SteadyO2Channel)
+            : (SteadyErrorSourceModeIndex == 1 ? tryReadChannel(SteadyErrorChannel) : null);
+        double? targetLamVal = null;
+        if (SteadyTargetLambdaModeIndex == 0 && !string.IsNullOrWhiteSpace(SteadyTargetLambdaSignal))
+        {
+            targetLamVal = tryReadChannel(SteadyTargetLambdaSignal);
+        }
+        else if (SteadyTargetLambdaModeIndex == 1 && !string.IsNullOrWhiteSpace(SteadyTargetLambdaMap))
+        {
+            var lamMeta = _target.GetParameterMetadata(SteadyTargetLambdaMap.Trim());
+            if (lamMeta != null)
+                targetLamVal = lamMeta.Lookup2D(x, y);
+        }
+        else if (!string.IsNullOrWhiteSpace(SteadyTargetLambdaSignal))
+        {
+            targetLamVal = tryReadChannel(SteadyTargetLambdaSignal);
+        }
         double? dualDiffPct = (mapFuelOut.HasValue && tpsFuelOut.HasValue && Math.Abs(mapFuelOut.Value) > 1e-6)
             ? Math.Round(((tpsFuelOut.Value / mapFuelOut.Value) - 1.0) * 100.0, 2)
             : null;
 
         var rec = new SteadyPointRecord
         {
+            ErrorSourceTag = srcTag,
             Timestamp = DateTime.Now.ToString("HH:mm:ss"),
             X = Math.Round(x, 2),
             Y = Math.Round(y, 2),
@@ -492,9 +563,14 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             MeasuredValue = Math.Round(measured, 3),
             TargetValue = Math.Round(targetVal, 3),
             ErrorPct = Math.Round(errPct, 2),
+            AfrOrLambdaValue = afrOrLamVal.HasValue ? Math.Round(afrOrLamVal.Value, 3) : null,
+            TargetLambdaValue = targetLamVal.HasValue ? Math.Round(targetLamVal.Value, 3) : null,
+            O2CorrectionValue = o2CorrVal.HasValue ? Math.Round(o2CorrVal.Value, 4) : null,
+            BaroPressureValue = baroVal.HasValue ? Math.Round(baroVal.Value, 2) : null,
             MapFuelOutput = mapFuelOut.HasValue ? Math.Round(mapFuelOut.Value, 4) : null,
             TpsFuelOutput = tpsFuelOut.HasValue ? Math.Round(tpsFuelOut.Value, 4) : null,
             DualTableDiffPct = dualDiffPct,
+            CoolantTemp = coolantTemp.HasValue ? Math.Round(coolantTemp.Value, 1) : null,
             Neighbors = neighbors
         };
         rec.UpdateTargetBandStatus(SteadyTargetMinPct, SteadyTargetMaxPct);
@@ -2021,13 +2097,15 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         AutoFuelLoadChannel,
                         AutoFuelErrorSourceChannel,
                         AutoFuelAfrChannelName,
+                        AutoFuelO2Channel,
+                        AutoFuelClosedLoopFlagChannel,
                         AutoFuelTargetRefChannel,
                         AutoFuelCurrentCalcChannel,
                         AutoFuelSecondaryYChannel,
                         AutoFuelMapFuelOutputChannel,
                         AutoFuelTpsFuelOutputChannel,
                         AutoFuelBaroRefChannel,
-                        AutoFuelTargetLambdaModeIndex == 0 ? AutoFuelTargetLambdaSignalName : null,
+                        AutoFuelTargetLambdaSignalName,
                         AutoFuelFuelCutChannel,
                         AutoFuelTempChannel
                     })
@@ -2061,13 +2139,15 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                         SteadyXChannel,
                         SteadyYChannel,
                         SteadyErrorChannel,
+                        SteadyO2Channel,
+                        SteadyClosedLoopFlagChannel,
                         SteadyTargetRefChannel,
                         SteadyCurrentCalcChannel,
                         SteadySecondaryYChannel,
                         SteadyMapFuelOutputChannel,
                         SteadyTpsFuelOutputChannel,
                         SteadyBaroRefChannel,
-                        SteadyTargetLambdaModeIndex == 0 ? SteadyTargetLambdaSignal : null,
+                        SteadyTargetLambdaSignal,
                         SteadyFuelCutChannel,
                         SteadyTempChannel
                     })
@@ -2252,50 +2332,90 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             double? afFuelCutVal = TryReadChannel(AutoFuelFuelCutChannel);
             bool? afFuelCut = afFuelCutVal.HasValue ? (afFuelCutVal.Value != 0.0) : (bool?)null;
             double? afTempC = TryReadChannel(AutoFuelTempChannel);
+            bool afIsHybrid = AutoFuelSourceModeIndex == 3;
             bool? afClosedLoop = null;
-            if (AutoFuelSourceModeIndex == 1 && !string.IsNullOrWhiteSpace(KrkteClosedLoopFlagChannel))
+            string clFlagName = afIsHybrid
+                ? AutoFuelClosedLoopFlagChannel
+                : (AutoFuelSourceModeIndex == 1 ? KrkteClosedLoopFlagChannel : string.Empty);
+            if (!string.IsNullOrWhiteSpace(clFlagName))
             {
-                double? clv = TryReadChannel(KrkteClosedLoopFlagChannel);
+                double? clv = TryReadChannel(clFlagName);
                 if (clv.HasValue) afClosedLoop = clv.Value != 0.0;
             }
-            double? afLiveTargetLambda = AutoFuelTargetLambdaModeIndex == 0
+            double? afHybridO2Val = afIsHybrid ? TryReadChannel(AutoFuelO2Channel) : null;
+            double? afLiveTargetLambda = (AutoFuelSourceModeIndex == 0 || afIsHybrid) && AutoFuelTargetLambdaModeIndex == 0
                 ? TryReadChannel(AutoFuelTargetLambdaSignalName)
                 : null;
 
-            bool needGridRefresh = AutoCalibrator.Step(afRpm, afLoad, afSrcVal, afLiveTargetLambda, afClosedLoop, afFuelCut, afTempC, _target, out string? updatedMap, DaqChannels, afAlignTargetRef);
+            bool needGridRefresh = AutoCalibrator.Step(afRpm, afLoad, afSrcVal, afLiveTargetLambda, afClosedLoop, afFuelCut, afTempC, _target, out string? updatedMap, DaqChannels, afAlignTargetRef, afHybridO2Val);
             AutoFuelStatusBanner = AutoCalibrator.StatusBanner;
-            AutoFuelLiveReadout = AutoFuelSourceModeIndex == 1
-                ? $"O2 基準: {AutoFuelO2TargetRef:F3} | 實測 O2: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+            AutoFuelActiveSourceText = afIsHybrid
+                ? (afClosedLoop.HasValue ? (afClosedLoop.Value ? "目前使用：O2 閉迴路" : "目前使用：外部 AFR") : "⚠️ 請填寫並讀取閉迴路旗標變數")
+                : string.Empty;
+            bool afUsedO2 = AutoCalibrator.LastEffectiveSourceTag == "O2";
+            AutoFuelLiveReadout = afUsedO2
+                ? $"[O2] O2 基準: {AutoFuelO2TargetRef:F3} | 實測 O2: {(afHybridO2Val ?? afSrcVal):F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
                 : AutoFuelSourceModeIndex == 2
-                    ? $"目標基準: {(afAlignTargetRef ?? 0.0):F4} | 目前計算: {afSrcVal:F4} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                    ? $"[目標對齊] 目標基準: {(afAlignTargetRef ?? 0.0):F4} | 目前計算: {afSrcVal:F4} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
                     : AutoFuelWidebandUnitIndex == 1
-                        ? $"目標 λ: {AutoCalibrator.CurrentTargetAfr:F3} | 實測 λ: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
-                        : $"目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
+                        ? $"[AFR/λ] 目標 λ: {AutoCalibrator.CurrentTargetAfr:F3} | 實測 λ: {afSrcVal:F3} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%"
+                        : $"[AFR] 目標 AFR: {AutoCalibrator.CurrentTargetAfr:F2} | 實測 AFR: {afSrcVal:F2} | 誤差: {AutoCalibrator.CurrentErrorPct:+0.00;-0.00;0.00}%";
 
             if (needGridRefresh)
             {
-                var afMeta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
-                if (afMeta != null && afMeta.AxisX.Length > 0 && afMeta.AxisY.Length > 0)
+                double? afBaroVal = TryReadChannel(AutoFuelBaroRefChannel);
+                double? afAfrOrLamVal = AutoFuelSourceModeIndex != 1
+                    ? TryReadChannel(afErrChannel)
+                    : null;
+                double? afO2CorrVal = !string.IsNullOrWhiteSpace(AutoFuelO2Channel)
+                    ? TryReadChannel(AutoFuelO2Channel)
+                    : (AutoFuelSourceModeIndex == 1 ? TryReadChannel(afErrChannel) : null);
+                double? afTargetLamVal = null;
+                if (AutoFuelTargetLambdaModeIndex == 0 && !string.IsNullOrWhiteSpace(AutoFuelTargetLambdaSignalName))
                 {
-                    var afNeighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(afMeta.AxisX, afMeta.AxisY, afRpm, afLoad);
-                    var afRec = new SteadyPointRecord
-                    {
-                        Timestamp = DateTime.Now.ToString("HH:mm:ss"),
-                        X = Math.Round(afRpm, 2),
-                        Y = Math.Round(afLoad, 2),
-                        SecondaryY = afSecY.HasValue ? Math.Round(afSecY.Value, 2) : null,
-                        MeasuredValue = Math.Round(afSrcVal, 3),
-                        TargetValue = Math.Round(AutoCalibrator.CurrentTargetAfr, 3),
-                        ErrorPct = Math.Round(AutoCalibrator.CurrentErrorPct, 2),
-                        MapFuelOutput = afMapFuelOut.HasValue ? Math.Round(afMapFuelOut.Value, 4) : null,
-                        TpsFuelOutput = afTpsFuelOut.HasValue ? Math.Round(afTpsFuelOut.Value, 4) : null,
-                        DualTableDiffPct = afDualDiffPct,
-                        Neighbors = afNeighbors
-                    };
-                    afRec.UpdateTargetBandStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
-                    afRec.UpdateDualTableDiffStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
-                    SteadyCalibrator.Records.Insert(0, afRec);
+                    afTargetLamVal = TryReadChannel(AutoFuelTargetLambdaSignalName);
                 }
+                else if (AutoFuelTargetLambdaModeIndex == 1 && !string.IsNullOrWhiteSpace(AutoFuelLambdaMapName))
+                {
+                    var lamMeta = _target.GetParameterMetadata(AutoFuelLambdaMapName.Trim());
+                    if (lamMeta != null)
+                        afTargetLamVal = lamMeta.Lookup2D(afRpm, afLoad);
+                }
+                else if (!string.IsNullOrWhiteSpace(AutoFuelTargetLambdaSignalName))
+                {
+                    afTargetLamVal = TryReadChannel(AutoFuelTargetLambdaSignalName);
+                }
+
+                var afMeta = _target.GetParameterMetadata(AutoFuelTargetMapName.Trim());
+                IReadOnlyList<BilinearNeighbor> afNeighbors = (afMeta != null && afMeta.AxisX.Length > 0 && afMeta.AxisY.Length > 0)
+                    ? BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(afMeta.AxisX, afMeta.AxisY, afRpm, afLoad)
+                    : Array.Empty<BilinearNeighbor>();
+                var afRec = new SteadyPointRecord
+                {
+                    ErrorSourceTag = AutoCalibrator.LastEffectiveSourceTag,
+                    Timestamp = DateTime.Now.ToString("HH:mm:ss"),
+                    X = Math.Round(afRpm, 2),
+                    Y = Math.Round(afLoad, 2),
+                    SecondaryY = afSecY.HasValue ? Math.Round(afSecY.Value, 2) : null,
+                    MeasuredValue = Math.Round(AutoCalibrator.CurrentMeasuredAfr, 3),
+                    TargetValue = Math.Round(AutoCalibrator.CurrentTargetAfr, 3),
+                    ErrorPct = Math.Round(AutoCalibrator.CurrentErrorPct, 2),
+                    AfrOrLambdaValue = afAfrOrLamVal.HasValue ? Math.Round(afAfrOrLamVal.Value, 3) : null,
+                    TargetLambdaValue = afTargetLamVal.HasValue ? Math.Round(afTargetLamVal.Value, 3) : null,
+                    O2CorrectionValue = afO2CorrVal.HasValue ? Math.Round(afO2CorrVal.Value, 4) : null,
+                    BaroPressureValue = afBaroVal.HasValue ? Math.Round(afBaroVal.Value, 2) : null,
+                    MapFuelOutput = afMapFuelOut.HasValue ? Math.Round(afMapFuelOut.Value, 4) : null,
+                    TpsFuelOutput = afTpsFuelOut.HasValue ? Math.Round(afTpsFuelOut.Value, 4) : null,
+                    DualTableDiffPct = afDualDiffPct,
+                    CoolantTemp = afTempC.HasValue ? Math.Round(afTempC.Value, 1) : null,
+                    ActionNote = AutoCalibrator.LastStepActionNote,
+                    Neighbors = afNeighbors
+                };
+                afRec.UpdateTargetBandStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                afRec.UpdateDualTableDiffStatus(AutoFuelNegDeadbandPct, AutoFuelPosDeadbandPct);
+                AutoFuelRecords.Insert(0, afRec);
+                if (afNeighbors.Count > 0)
+                    SteadyCalibrator.Records.Insert(0, afRec);
 
                 if (updatedMap != null && string.Equals(SelectedParameterName, updatedMap, StringComparison.OrdinalIgnoreCase))
                     LoadSelectedParameterToEditor(updatedMap);

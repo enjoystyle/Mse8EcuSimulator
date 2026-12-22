@@ -18,7 +18,8 @@ public enum FuelCalSourceMode
 {
     ExternalAfr = 0,      // 使用外部寬域 AFR/Lambda 感測器 vs 目標 Lambda
     ClosedLoopO2Trim = 1, // 使用 ECU 內部 O2 閉迴路修正量
-    VariableAlign = 2     // 目標變數對齊（副表對齊主表輸出）
+    VariableAlign = 2,    // 目標變數對齊（副表對齊主表輸出）
+    Hybrid = 3            // 混合模式（O2 閉迴路 + 外部 AFR，依閉迴路旗標即時切換）
 }
 
 public enum TargetLambdaSourceMode
@@ -104,6 +105,7 @@ public sealed class MapAutoCalibrator
     private double _holdTimerSec;
     private double _afrSum;
     private int _afrSamples;
+    private bool? _lastEffectiveUseO2;
 
     private bool _isCapturingSegment;
     private bool _usingIncaRecorder;
@@ -120,6 +122,8 @@ public sealed class MapAutoCalibrator
     public double CurrentTargetAfr { get; private set; } = 14.7;
     public double CurrentMeasuredAfr { get; private set; }
     public double CurrentErrorPct { get; private set; }
+    public string LastEffectiveSourceTag { get; private set; } = "AFR";
+    public string LastStepActionNote { get; private set; } = string.Empty;
     public (int Row, int Col) ActiveCell => (_lockedRow, _lockedCol);
     public (int Row, int Col) CurrentCursorCell { get; private set; } = (-1, -1);
     public int CompletedCellCount => _cellStates.Values.Count(s => s == CellCalState.Completed);
@@ -173,10 +177,32 @@ public sealed class MapAutoCalibrator
         ICalibrationTarget target,
         out string? updatedMapName,
         IReadOnlyList<DaqChannelItem>? channels = null,
-        double? alignTargetRefVal = null)
+        double? alignTargetRefVal = null,
+        double? hybridO2MeasuredVal = null)
     {
         updatedMapName = null;
-        CurrentMeasuredAfr = measuredSourceVal;
+        LastStepActionNote = string.Empty;
+
+        bool isHybrid = Config.SourceMode == FuelCalSourceMode.Hybrid;
+        bool useO2Now = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim || (isHybrid && isClosedLoopActive == true);
+        double effectiveMeasuredVal = (isHybrid && useO2Now) ? (hybridO2MeasuredVal ?? measuredSourceVal) : measuredSourceVal;
+        CurrentMeasuredAfr = effectiveMeasuredVal;
+        LastEffectiveSourceTag = Config.SourceMode switch
+        {
+            FuelCalSourceMode.ClosedLoopO2Trim => "O2",
+            FuelCalSourceMode.VariableAlign => "目標對齊",
+            FuelCalSourceMode.Hybrid => useO2Now ? "O2" : "AFR",
+            _ => "AFR"
+        };
+
+        // 混合模式切換防呆：偵測到閉迴路旗標改變 (0 ↔ 1) 立即重置穩態計時與緩衝
+        if (isHybrid && _lastEffectiveUseO2.HasValue && _lastEffectiveUseO2.Value != useO2Now)
+        {
+            _holdTimerSec = 0.0;
+            _afrSum = 0.0;
+            _afrSamples = 0;
+        }
+        _lastEffectiveUseO2 = isHybrid ? useO2Now : null;
 
         var fuelMeta = target.GetParameterMetadata(Config.TargetFuelMapName);
         if (fuelMeta == null || fuelMeta.Kind is not (DcmBlockKind.Kennfeld or DcmBlockKind.Festkennfeld or DcmBlockKind.Gruppenkennfeld))
@@ -210,18 +236,25 @@ public sealed class MapAutoCalibrator
         }
         CurrentTargetAfr = Config.SourceMode == FuelCalSourceMode.VariableAlign
             ? (alignTargetRefVal ?? 0.0)
-            : (Config.WidebandUnitIsLambda ? targetLambda : (targetLambda * Config.StoichAfr));
-        CurrentErrorPct = ComputeErrorPct(measuredSourceVal, CurrentTargetAfr);
+            : useO2Now
+                ? Config.O2TargetRef
+                : (Config.WidebandUnitIsLambda ? targetLambda : (targetLambda * Config.StoichAfr));
+        CurrentErrorPct = ComputeErrorPct(effectiveMeasuredVal, CurrentTargetAfr, useO2Now);
 
         if (!Config.IsRunning)
         {
-            if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+            if (isHybrid)
             {
-                StatusBanner = $"待命中 [內部 O2] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={measuredSourceVal:F3}";
+                string activeTag = useO2Now ? "O2 閉迴路" : (Config.WidebandUnitIsLambda ? "外部 Lambda" : "外部 AFR");
+                StatusBanner = $"待命中 [混合：{activeTag}] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={effectiveMeasuredVal:F3}";
+            }
+            else if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+            {
+                StatusBanner = $"待命中 [內部 O2] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 當前={effectiveMeasuredVal:F3}";
             }
             else if (Config.SourceMode == FuelCalSourceMode.VariableAlign)
             {
-                StatusBanner = $"待命中 [變數對齊] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標={CurrentTargetAfr:F4} / 目前={measuredSourceVal:F4}";
+                StatusBanner = $"待命中 [變數對齊] | 游標格點 [Y={fuelMeta.AxisY[nearestRow]:G4}, X={fuelMeta.AxisX[nearestCol]:G5}] | 目標={CurrentTargetAfr:F4} / 目前={effectiveMeasuredVal:F4}";
             }
             else if (Config.WidebandUnitIsLambda)
             {
@@ -242,7 +275,13 @@ public sealed class MapAutoCalibrator
             return false;
         }
 
-        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+        if (isHybrid && !isClosedLoopActive.HasValue)
+        {
+            ResetLockTimer();
+            StatusBanner = "⚠️ 混合模式需填寫並讀取「閉迴路旗標變數」，暫停採樣／積分";
+            return false;
+        }
+        else if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
         {
             if (isClosedLoopActive == false)
             {
@@ -253,23 +292,23 @@ public sealed class MapAutoCalibrator
         }
         else if (Config.SourceMode == FuelCalSourceMode.VariableAlign)
         {
-            if (Math.Abs(measuredSourceVal) <= 1e-6 || !alignTargetRefVal.HasValue || Math.Abs(alignTargetRefVal.Value) <= 1e-6)
+            if (Math.Abs(effectiveMeasuredVal) <= 1e-6 || !alignTargetRefVal.HasValue || Math.Abs(alignTargetRefVal.Value) <= 1e-6)
             {
                 ResetLockTimer();
                 StatusBanner = "⏸ 等待目標基準／目前計算變數數值就緒...";
                 return false;
             }
         }
-        else if (Config.WidebandUnitIsLambda)
+        else if (!useO2Now && Config.WidebandUnitIsLambda)
         {
-            if (measuredSourceVal < 0.4 || measuredSourceVal > 2.0)
+            if (effectiveMeasuredVal < 0.4 || effectiveMeasuredVal > 2.0)
             {
                 ResetLockTimer();
                 StatusBanner = "暫停採樣（Lambda 感測器未就緒）";
                 return false;
             }
         }
-        else if (measuredSourceVal < 8.5 || measuredSourceVal > 22.0)
+        else if (!useO2Now && (effectiveMeasuredVal < 8.5 || effectiveMeasuredVal > 22.0))
         {
             ResetLockTimer();
             StatusBanner = "暫停採樣（AFR 感測器未就緒）";
@@ -310,15 +349,15 @@ public sealed class MapAutoCalibrator
 
         // 5. 累計穩態維持時間與誤差樣本
         _holdTimerSec += 0.2;
-        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim || Config.SourceMode == FuelCalSourceMode.VariableAlign)
+        if (useO2Now || Config.SourceMode == FuelCalSourceMode.VariableAlign)
         {
-            _afrSum += ComputeErrorPct(measuredSourceVal, CurrentTargetAfr);
+            _afrSum += ComputeErrorPct(effectiveMeasuredVal, CurrentTargetAfr, useO2Now);
             _afrSamples++;
             CurrentErrorPct = _afrSum / _afrSamples;
         }
         else
         {
-            _afrSum += measuredSourceVal;
+            _afrSum += effectiveMeasuredVal;
             _afrSamples++;
             double avgVal = _afrSum / _afrSamples;
             double minRef = Config.WidebandUnitIsLambda ? 0.3 : 9.0;
@@ -345,13 +384,14 @@ public sealed class MapAutoCalibrator
         {
             _cellStates[(fuelMeta.Name, _lockedRow, _lockedCol)] = CellCalState.Completed;
             TryStartSegmentRecording(fuelMeta, _lockedRow, _lockedCol, target, channels ?? Array.Empty<DaqChannelItem>());
-            string detail = Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim
+            string detail = useO2Now
                 ? $"平均 O2 Trim={CurrentErrorPct:+0.00;-0.00;0.00}%"
                 : Config.SourceMode == FuelCalSourceMode.VariableAlign
-                    ? $"變數對齊 目標={CurrentTargetAfr:F4} / 目前={measuredSourceVal:F4}"
+                    ? $"變數對齊 目標={CurrentTargetAfr:F4} / 目前={effectiveMeasuredVal:F4}"
                     : Config.WidebandUnitIsLambda
                         ? $"實測 λ={(_afrSum / _afrSamples):F3} / 目標={CurrentTargetAfr:F3}"
                         : $"實測 AFR={(_afrSum / _afrSamples):F2} / 目標={CurrentTargetAfr:F2}";
+            LastStepActionNote = "已達標（不調整）";
             StatusBanner = $"🟢 格點 {cellCoord} 修正完成！{detail} (誤差 {CurrentErrorPct:+0.00;-0.00;0.00}% 落入 {negDeadband:+0.0;-0.0}% ~ +{posDeadband:0.0}%)";
             _holdTimerSec = 0.0;
             _afrSum = 0.0;
@@ -397,6 +437,7 @@ public sealed class MapAutoCalibrator
         _afrSum = 0.0;
         _afrSamples = 0;
 
+        LastStepActionNote = $"寫入 {stepPct:+0.00;-0.00;0.00}%";
         StatusBanner = $"🟡 格點 {cellCoord} 符合範圍修正中：{currentVal:G5} → {newVal:G5} ({stepPct:+0.00;-0.00}%)，等待排氣穩定複驗...";
         updatedMapName = fuelMeta.Name;
         return true;
@@ -628,9 +669,9 @@ public sealed class MapAutoCalibrator
         return changedCells;
     }
 
-    private double ComputeErrorPct(double measuredSourceVal, double targetAfr)
+    private double ComputeErrorPct(double measuredSourceVal, double targetAfr, bool useO2Mode)
     {
-        if (Config.SourceMode == FuelCalSourceMode.ClosedLoopO2Trim)
+        if (useO2Mode)
         {
             return Config.O2Mode == O2CalcMode.Percentage
                 ? measuredSourceVal - Config.O2TargetRef

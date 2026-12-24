@@ -159,6 +159,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     public ObservableCollection<DaqChannelItem> FilteredDaqChannels { get; } = new();
     [ObservableProperty] private ObservableCollection<DaqChannelItem> _kpiChannelOptions = new();
     public ObservableCollection<KpiSlotViewModel> KpiSlots { get; } = new();
+    public ObservableCollection<KpiSlotViewModel> KpiSlotsRow1 { get; } = new();
+    public ObservableCollection<KpiSlotViewModel> KpiSlotsRows2And3 { get; } = new();
 
     partial void OnKpiChannelOptionsChanged(ObservableCollection<DaqChannelItem> value)
     {
@@ -274,6 +276,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelO2ForceOpenLoopWarningVisible))]
     [NotifyPropertyChangedFor(nameof(AutoFuelO2ForceOpenLoopWarningText))]
+    [NotifyPropertyChangedFor(nameof(AutoFuelSettingsSummary))]
     private int _autoFuelSourceModeIndex = 0;
     public bool IsAutoFuelAfrMode => AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3;
     public bool IsAutoFuelO2Mode => AutoFuelSourceModeIndex == 1 || AutoFuelSourceModeIndex == 3;
@@ -283,6 +286,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     public bool IsAutoFuelTargetLambdaVisible => AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAutoFuelStoichVisible))]
+    [NotifyPropertyChangedFor(nameof(AutoFuelSettingsSummary))]
     private int _autoFuelWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
     public bool IsAutoFuelStoichVisible => (AutoFuelSourceModeIndex == 0 || AutoFuelSourceModeIndex == 3) && AutoFuelWidebandUnitIndex == 0;
     public bool IsAutoFuelO2ForceOpenLoopWarningVisible => (AutoFuelSourceModeIndex == 1 || AutoFuelSourceModeIndex == 3) && EnableO2TempOverride;
@@ -320,6 +324,134 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             AutoFuelAfrChannelName = value;
     }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MonitorExpandButtonText))]
+    private bool _isMonitorExpanded = false;
+    public string MonitorExpandButtonText => IsMonitorExpanded ? "▲ 收合精簡" : "▼ 展開全部";
+    [ObservableProperty] private double _monitorPanelExpandedHeight = 192.0;
+    [ObservableProperty] private double _monitorPanelCollapsedHeight = 64.0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MonitorGridLabel))]
+    private int _monitorColumns = 8;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MonitorGridLabel))]
+    [NotifyPropertyChangedFor(nameof(MonitorExtraRows))]
+    private int _monitorRows = 3;
+    public string MonitorGridLabel => $"{MonitorColumns}×{MonitorRows}";
+    public int MonitorExtraRows => Math.Max(0, MonitorRows - 1);
+    public int[] MonitorColumnOptions { get; } = { 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    public int[] MonitorRowOptions { get; } = { 1, 2, 3, 4, 5, 6 };
+    [ObservableProperty] private double _kpiTitleFontSize = 11.5;
+
+    private bool _isInitializingMonitorGrid;
+
+    partial void OnMonitorColumnsChanged(int value)
+    {
+        if (value < 2) { MonitorColumns = 2; return; }
+        if (value > 10) { MonitorColumns = 10; return; }
+        if (!_isInitializingMonitorGrid)
+            RebuildMonitorRowCollections();
+    }
+
+    partial void OnMonitorRowsChanged(int value)
+    {
+        if (value < 1) { MonitorRows = 1; return; }
+        if (value > 6) { MonitorRows = 6; return; }
+        if (!_isInitializingMonitorGrid)
+            RebuildMonitorRowCollections();
+    }
+
+    protected void EnsureKpiSlotCapacity(int minCount)
+    {
+        while (KpiSlots.Count < minCount)
+        {
+            KpiSlots.Add(new KpiSlotViewModel(KpiSlotViewModel.NoneChannelId, "#1565C0", KpiChannelOptions,
+                name => DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))));
+        }
+    }
+
+    protected void RebuildMonitorRowCollections()
+    {
+        int cols = Math.Clamp(MonitorColumns, 2, 10);
+        int rows = Math.Clamp(MonitorRows, 1, 6);
+        int needed = Math.Max(24, cols * rows);
+        EnsureKpiSlotCapacity(needed);
+
+        KpiSlotsRow1.Clear();
+        KpiSlotsRows2And3.Clear();
+        int visibleTotal = cols * rows;
+        for (int i = 0; i < visibleTotal && i < KpiSlots.Count; i++)
+        {
+            if (i < cols)
+                KpiSlotsRow1.Add(KpiSlots[i]);
+            else
+                KpiSlotsRows2And3.Add(KpiSlots[i]);
+        }
+    }
+    [ObservableProperty] private double _kpiValueFontSize = 19.0;
+    [ObservableProperty] private double _kpiUnitFontSize = 12.0;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NavToggleButtonText))]
+    private bool _isNavCollapsed = false;
+    public string NavToggleButtonText => IsNavCollapsed ? "▶" : "◀ 收合";
+    [ObservableProperty] private double _navPanelWidth = 165.0;
+
+    public string AutoFuelSettingsSummary
+    {
+        get
+        {
+            string mode = AutoFuelSourceModeIndex switch
+            {
+                0 => AutoFuelWidebandUnitIndex == 1 ? "外部 λ" : "外部 AFR",
+                1 => "內部 O2",
+                2 => "目標對齊",
+                3 => "混合",
+                _ => "—"
+            };
+            return $"模式：{mode}｜目標：{AutoFuelTargetMapName}｜X：{AutoFuelRpmChannel}｜Y：{AutoFuelLoadChannel}";
+        }
+    }
+
+    public string SteadySettingsSummary
+    {
+        get
+        {
+            string mode = SteadyErrorSourceModeIndex switch
+            {
+                0 => SteadyWidebandUnitIndex == 1 ? "外部 λ" : "外部 AFR",
+                1 => "內部 O2",
+                2 => "目標對齊",
+                3 => "混合",
+                _ => "—"
+            };
+            return $"模式：{mode}｜目標：{SteadyTargetMapName}｜X：{SteadyXChannel}｜Y：{SteadyYChannel}";
+        }
+    }
+
+    private static readonly string[] NavKeys =
+    {
+        "MAP / Scalar 標定",
+        "Diff 版本比對",
+        "燃油/噴射變更修正",
+        "自動基礎油量標定",
+        "定速多點標定"
+    };
+
+    [RelayCommand]
+    private void ToggleMonitorExpanded() => IsMonitorExpanded = !IsMonitorExpanded;
+
+    [RelayCommand]
+    private void ToggleNavCollapsed() => IsNavCollapsed = !IsNavCollapsed;
+
+    [RelayCommand]
+    private void SelectNavTab(string? indexText)
+    {
+        if (int.TryParse(indexText, out int idx) && idx >= 0 && idx < NavKeys.Length)
+            SelectedWorkspaceTabIndex = idx;
+    }
+
     [ObservableProperty] private int _selectedWorkspaceTabIndex;
 
     // =========================================================================
@@ -353,6 +485,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
     [NotifyPropertyChangedFor(nameof(IsSteadyO2ForceOpenLoopWarningVisible))]
     [NotifyPropertyChangedFor(nameof(SteadyO2ForceOpenLoopWarningText))]
+    [NotifyPropertyChangedFor(nameof(SteadySettingsSummary))]
     private int _steadyErrorSourceModeIndex = 0;
     public bool IsSteadyAfrMode => SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 3;
     public bool IsSteadyO2Mode => SteadyErrorSourceModeIndex == 1 || SteadyErrorSourceModeIndex == 3;
@@ -361,6 +494,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     public bool IsSteadySingleSourceChannelVisible => SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 1;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSteadyStoichVisible))]
+    [NotifyPropertyChangedFor(nameof(SteadySettingsSummary))]
     private int _steadyWidebandUnitIndex = 0; // 0=AFR, 1=Lambda
     public bool IsSteadyStoichVisible => (SteadyErrorSourceModeIndex == 0 || SteadyErrorSourceModeIndex == 3) && SteadyWidebandUnitIndex == 0;
     public bool IsSteadyO2ForceOpenLoopWarningVisible => (SteadyErrorSourceModeIndex == 1 || SteadyErrorSourceModeIndex == 3) && EnableO2TempOverride;
@@ -444,6 +578,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             : (DaqChannels.FirstOrDefault(c => string.Equals(c.Name, AutoFuelLoadChannel.Trim(), StringComparison.OrdinalIgnoreCase))?.Unit ?? string.Empty);
         AutoFuelXUnitHint = ux;
         AutoFuelYUnitHint = uy;
+        OnPropertyChanged(nameof(AutoFuelSettingsSummary));
     }
 
     protected void RefreshSteadyAxisUnitHints()
@@ -457,6 +592,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             : (DaqChannels.FirstOrDefault(c => string.Equals(c.Name, SteadyYChannel.Trim(), StringComparison.OrdinalIgnoreCase))?.Unit ?? string.Empty);
         SteadyXUnitHint = ux;
         SteadyYUnitHint = uy;
+        OnPropertyChanged(nameof(SteadySettingsSummary));
 
         var axisUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(SteadyXChannel) && IsValidUnit(meta?.UnitX))
@@ -648,12 +784,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         };
 
         KpiSlots.Clear();
-        foreach (string chName in defaults)
+        for (int i = 0; i < defaults.Length; i++)
         {
-            KpiSlots.Add(new KpiSlotViewModel(chName, "#1565C0", KpiChannelOptions,
+            var slot = new KpiSlotViewModel(defaults[i], "#1565C0", KpiChannelOptions,
                 name => DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))));
+                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)));
+            KpiSlots.Add(slot);
         }
+        RebuildMonitorRowCollections();
     }
 
     protected void RebuildKpiChannelOptions()
@@ -814,6 +952,101 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             slot.Refresh();
     }
 
+    public void MoveKpiSlot(KpiSlotViewModel? source, KpiSlotViewModel? target, bool insertAfter)
+    {
+        if (source == null || target == null || ReferenceEquals(source, target))
+            return;
+
+        int srcIdx = KpiSlots.IndexOf(source);
+        int hoverIdx = KpiSlots.IndexOf(target);
+        if (srcIdx < 0 || hoverIdx < 0)
+            return;
+
+        int insertPos = insertAfter ? hoverIdx + 1 : hoverIdx;
+        int targetIdx = srcIdx < insertPos ? insertPos - 1 : insertPos;
+        targetIdx = Math.Clamp(targetIdx, 0, KpiSlots.Count - 1);
+        if (srcIdx == targetIdx)
+            return;
+
+        var draggedState = KpiSlots[srcIdx].CaptureState();
+        if (srcIdx > targetIdx)
+        {
+            for (int i = srcIdx; i > targetIdx; i--)
+                KpiSlots[i].ApplyState(KpiSlots[i - 1].CaptureState());
+        }
+        else
+        {
+            for (int i = srcIdx; i < targetIdx; i++)
+                KpiSlots[i].ApplyState(KpiSlots[i + 1].CaptureState());
+        }
+
+        KpiSlots[targetIdx].ApplyState(draggedState);
+        StatusMessage = $"已移動監控格：第 {srcIdx + 1} 格 → 第 {targetIdx + 1} 格";
+    }
+
+    public void MoveKpiSlotVertical(KpiSlotViewModel? source, KpiSlotViewModel? target, bool insertAfter)
+    {
+        if (source == null || target == null || ReferenceEquals(source, target))
+            return;
+
+        int srcIdx = KpiSlots.IndexOf(source);
+        int hoverIdx = KpiSlots.IndexOf(target);
+        if (srcIdx < 0 || hoverIdx < 0)
+            return;
+
+        int cols = Math.Clamp(MonitorColumns, 2, 10);
+        int rows = Math.Clamp(MonitorRows, 1, 6);
+        int visibleCount = Math.Min(KpiSlots.Count, cols * rows);
+        int srcRow = srcIdx / cols;
+        int srcCol = srcIdx % cols;
+        int hoverRow = hoverIdx / cols;
+        int hoverCol = hoverIdx % cols;
+
+        if (srcCol != hoverCol)
+        {
+            MoveKpiSlot(source, target, insertAfter);
+            return;
+        }
+
+        int rowCount = Math.Max(1, (visibleCount + cols - 1) / cols);
+        int insertPos = insertAfter ? hoverRow + 1 : hoverRow;
+        int targetRow = Math.Clamp(srcRow < insertPos ? insertPos - 1 : insertPos, 0, rowCount - 1);
+        if (srcRow == targetRow)
+            return;
+
+        var colIndices = new List<int>(rowCount);
+        for (int r = 0; r < rowCount; r++)
+        {
+            int idx = r * cols + srcCol;
+            if (idx < visibleCount)
+                colIndices.Add(idx);
+        }
+
+        var states = colIndices.Select(idx => KpiSlots[idx].CaptureState()).ToList();
+        var dragged = states[srcRow];
+        states.RemoveAt(srcRow);
+        states.Insert(targetRow, dragged);
+
+        for (int i = 0; i < colIndices.Count; i++)
+            KpiSlots[colIndices[i]].ApplyState(states[i]);
+
+        StatusMessage = $"已垂直移動監控格（第 {srcCol + 1} 欄）：第 {srcRow + 1} 列 → 第 {targetRow + 1} 列";
+    }
+
+    public void SwapKpiSlots(KpiSlotViewModel? source, KpiSlotViewModel? target)
+    {
+        if (source == null || target == null || ReferenceEquals(source, target))
+            return;
+
+        int srcIdx = KpiSlots.IndexOf(source);
+        int dstIdx = KpiSlots.IndexOf(target);
+        if (srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx)
+            return;
+
+        source.SwapWith(target);
+        StatusMessage = $"已交換監控格位置：第 {srcIdx + 1} 格 ↔ 第 {dstIdx + 1} 格";
+    }
+
     protected void LoadSavedCustomChannels()
     {
         if (!File.Exists(CustomChannelsFilePath)) return;
@@ -972,7 +1205,17 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SteadyClosedLoopFlagChannel = SteadyClosedLoopFlagChannel,
             EnableSameConditionLimit = EnableSameConditionLimit,
             MaxRecordsPerCondition = Math.Max(1, MaxRecordsPerCondition),
-            EnableMergeNearbyRecords = EnableMergeNearbyRecords
+            EnableMergeNearbyRecords = EnableMergeNearbyRecords,
+            IsMonitorExpanded = IsMonitorExpanded,
+            MonitorPanelExpandedHeight = Math.Clamp(MonitorPanelExpandedHeight > 0 ? MonitorPanelExpandedHeight : 192.0, 120.0, 900.0),
+            MonitorPanelCollapsedHeight = Math.Clamp(MonitorPanelCollapsedHeight > 0 ? MonitorPanelCollapsedHeight : 64.0, 48.0, 600.0),
+            MonitorColumns = Math.Clamp(MonitorColumns, 2, 10),
+            MonitorRows = Math.Clamp(MonitorRows, 1, 6),
+            IsNavCollapsed = IsNavCollapsed,
+            NavPanelWidth = Math.Clamp(NavPanelWidth > 0 ? NavPanelWidth : 165.0, 130.0, 320.0),
+            SelectedNavKey = (SelectedWorkspaceTabIndex >= 0 && SelectedWorkspaceTabIndex < NavKeys.Length)
+                ? NavKeys[SelectedWorkspaceTabIndex]
+                : NavKeys[0]
         };
 
         foreach (var slot in KpiSlots)
@@ -1068,6 +1311,10 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             KpiChannelOptions = new ObservableCollection<DaqChannelItem>(optionMap.Values);
             ApplyWatchFilter();
             BackfillChannelUnits();
+
+            int loadedCols = profile.MonitorColumns.HasValue ? Math.Clamp(profile.MonitorColumns.Value, 2, 10) : 8;
+            int loadedRows = profile.MonitorRows.HasValue ? Math.Clamp(profile.MonitorRows.Value, 1, 6) : 3;
+            EnsureKpiSlotCapacity(Math.Max(24, Math.Max(profile.KpiSlots.Count, loadedCols * loadedRows)));
 
             for (int i = 0; i < KpiSlots.Count && i < profile.KpiSlots.Count; i++)
             {
@@ -1201,6 +1448,33 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             EnableSameConditionLimit = profile.EnableSameConditionLimit;
             MaxRecordsPerCondition = profile.MaxRecordsPerCondition > 0 ? profile.MaxRecordsPerCondition : 1;
             EnableMergeNearbyRecords = profile.EnableMergeNearbyRecords;
+            MonitorPanelExpandedHeight = profile.MonitorPanelExpandedHeight.HasValue && profile.MonitorPanelExpandedHeight.Value > 0
+                ? Math.Clamp(profile.MonitorPanelExpandedHeight.Value, 120.0, 900.0)
+                : 192.0;
+            MonitorPanelCollapsedHeight = profile.MonitorPanelCollapsedHeight.HasValue && profile.MonitorPanelCollapsedHeight.Value > 0
+                ? Math.Clamp(profile.MonitorPanelCollapsedHeight.Value, 48.0, 600.0)
+                : 64.0;
+            _isInitializingMonitorGrid = true;
+            try
+            {
+                MonitorColumns = profile.MonitorColumns.HasValue ? Math.Clamp(profile.MonitorColumns.Value, 2, 10) : 8;
+                MonitorRows = profile.MonitorRows.HasValue ? Math.Clamp(profile.MonitorRows.Value, 1, 6) : 3;
+            }
+            finally
+            {
+                _isInitializingMonitorGrid = false;
+            }
+            RebuildMonitorRowCollections();
+            IsMonitorExpanded = profile.IsMonitorExpanded;
+            NavPanelWidth = Math.Clamp(profile.NavPanelWidth > 0 ? profile.NavPanelWidth : 165.0, 130.0, 320.0);
+            IsNavCollapsed = profile.IsNavCollapsed;
+            if (!string.IsNullOrWhiteSpace(profile.SelectedNavKey))
+            {
+                int navIdx = Array.FindIndex(NavKeys, k => string.Equals(k, profile.SelectedNavKey, StringComparison.OrdinalIgnoreCase));
+                if (navIdx >= 0) SelectedWorkspaceTabIndex = navIdx;
+            }
+            OnPropertyChanged(nameof(AutoFuelSettingsSummary));
+            OnPropertyChanged(nameof(SteadySettingsSummary));
             RefreshSteadyRecordsTargetBand();
 
             AppWindowTitle = $"{_baseAppTitle} - [{profile.ProfileName}]";

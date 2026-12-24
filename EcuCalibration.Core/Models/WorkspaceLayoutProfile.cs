@@ -137,4 +137,14 @@ public sealed class WorkspaceLayoutProfile
     public bool EnableSameConditionLimit { get; set; } = true;
     public int MaxRecordsPerCondition { get; set; } = 1;
     public bool EnableMergeNearbyRecords { get; set; } = true;
+
+    // 8. 介面版面展開與導覽列狀態
+    public bool IsMonitorExpanded { get; set; } = false;
+    public double? MonitorPanelExpandedHeight { get; set; }
+    public double? MonitorPanelCollapsedHeight { get; set; }
+    public int? MonitorColumns { get; set; }
+    public int? MonitorRows { get; set; }
+    public bool IsNavCollapsed { get; set; } = false;
+    public double NavPanelWidth { get; set; } = 165.0;
+    public string SelectedNavKey { get; set; } = "MAP / Scalar 標定";
 }

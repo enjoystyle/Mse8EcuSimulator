@@ -16,65 +16,69 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- 第一排：操作按鈕區 -->
+        <!-- 第一排：操作按鈕區（分為 3 群） -->
         <Border Grid.Row="0" Background="#1E293B" Padding="8,5">
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <!-- 檔案與配置組 -->
-                <Button Content="📂 載入.DCM" Command="{Binding LoadDcmCommand}" Padding="8,4" Margin="0,0,4,0"/>
-                <Button Content="💾 匯出.DCM" Command="{Binding ExportDcmCommand}" Padding="8,4" Margin="0,0,4,0"/>
-                <Button Content="⚙ 儲存配置" Command="{Binding SaveWorkspaceProfileCommand}" ToolTip="儲存目前 8×3 卡片、警示上下限、示波器Y軸與自動標定參數配置" Padding="8,4" Margin="0,0,4,0" Background="#FEF3C7"/>
-                <Button Content="📑 讀取配置" Command="{Binding LoadWorkspaceProfileCommand}" ToolTip="讀取不同調校場景的畫面配置檔 (.json)" Padding="8,4" Margin="0,0,12,0" Background="#FEF3C7"/>
+                <!-- 1. 檔案與配置 -->
+                <Button Content="📂 載入.DCM" Command="{Binding LoadDcmCommand}" Padding="7,4" Margin="0,0,4,0"/>
+                <Button Content="💾 匯出.DCM" Command="{Binding ExportDcmCommand}" Padding="7,4" Margin="0,0,4,0"/>
+                <Button Content="⚙ 儲存配置" Command="{Binding SaveWorkspaceProfileCommand}" ToolTip="儲存目前監控格、警示上下限、示波器Y軸與自動標定參數配置" Padding="7,4" Margin="0,0,4,0" Background="#FEF3C7"/>
+                <Button Content="📑 讀取配置" Command="{Binding LoadWorkspaceProfileCommand}" ToolTip="讀取不同調校場景的畫面配置檔 (.json)" Padding="7,4" Margin="0,0,2,0" Background="#FEF3C7"/>
 
-                <!-- 本機同步與通訊組 -->
+                <Border Width="1" Height="22" Background="#64748B" Margin="8,0" VerticalAlignment="Center"/>
+
+                <!-- 2. INCA 與 Dataset -->
                 <Button Content="🔌 連線 INCA"
                         Command="{Binding ConnectIncaExperimentCommand}"
                         ToolTip="連結目前 INCA Experiment 並同步參數清單（優先讀取版本快取）"
-                        Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                        Padding="7,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
                 <Button Content="🔄 重新整理"
                         Command="{Binding RefreshIncaMetadataCacheCommand}"
                         ToolTip="強制重新同步 INCA Experiment 參數並更新版本快取"
-                        Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
-                <Button Content="▶ 啟動監控"
-                        Command="{Binding StartMonitorOnlyCommand}"
-                        ToolTip="僅啟動本程式 100ms 即時輪詢通訊（不呼叫 INCA F11，無 ECU 硬體時亦可讀取通道預設值）"
-                        Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
-                <Button Content="⏹ 結束"
-                        Command="{Binding StopMonitorSafelyCommand}"
-                        ToolTip="中斷本程式與 INCA 的通訊輪詢，不控制 INCA"
-                        Padding="8,4" Margin="0,0,12,0" Background="#FEE2E2" FontWeight="Bold"/>
-
-                <!-- INCA 直接控制組 -->
-                <Button Content="⚡ ECU連線 (F3)"
-                        Command="{Binding InitializeIncaHardwareCommand}"
-                        ToolTip="呼叫 INCA InitializeHardware() 與實體 ECU 建立硬體連線"
-                        Padding="8,4" Margin="0,0,4,0" Background="#FEF9C3" FontWeight="Bold"/>
-                <Button Content="▶ 啟動量測 (F11)"
-                        Command="{Binding StartIncaHardwareMeasureCommand}"
-                        ToolTip="呼叫 INCA StartMeasurement() 啟動量測並自動啟動本機輪詢"
-                        Padding="8,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
-                <Button Content="⏸ 停止量測 (F9)"
-                        Command="{Binding StopIncaHardwareMeasureCommand}"
-                        ToolTip="呼叫 INCA StopMeasurement() 控制 INCA 停止量測 (F11 → F9)"
-                        Padding="8,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
-                <Button Content="🔴 錄製 (F12)"
-                        Command="{Binding StartIncaRecordCommand}"
-                        ToolTip="呼叫 INCA StartRecording() 啟動錄製並開始計時"
-                        Padding="8,4" Margin="0,0,4,0" Background="#FCE7F3" FontWeight="Bold"/>
-                <Button Content="💾 停錄存檔"
-                        Command="{Binding StopAndSaveIncaRecordCommand}"
-                        ToolTip="選擇存檔路徑後呼叫 StopRecording(file) 存檔，並維持 F11 量測狀態"
-                        Padding="8,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                        Padding="7,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
                 <Button Content="📋 另存 Dataset"
                         Command="{Binding SaveAsNewDatasetCommand}"
                         IsEnabled="{Binding CanExecuteDatasetOp}"
                         ToolTip="透過 INCA DataSet.Duplicate() 另存為新 Dataset"
-                        Padding="8,4" Margin="0,0,4,0" Background="#ECFDF5" FontWeight="Bold"/>
+                        Padding="7,4" Margin="0,0,4,0" Background="#ECFDF5" FontWeight="Bold"/>
                 <Button Content="🔀 切換 Dataset"
                         Command="{Binding SwitchActiveDatasetCommand}"
                         IsEnabled="{Binding CanExecuteDatasetOp}"
                         ToolTip="在不關閉 Experiment 的前提下切換開啟其他 Dataset (WP / RP)"
-                        Padding="8,4" Margin="0,0,8,0" Background="#F0F9FF" FontWeight="Bold"/>
-                <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="7,4" ToolTip="中斷與 INCA Experiment 的綁定"/>
+                        Padding="7,4" Margin="0,0,4,0" Background="#F0F9FF" FontWeight="Bold"/>
+                <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="7,4" Margin="0,0,2,0" ToolTip="中斷與 INCA Experiment 的綁定"/>
+
+                <Border Width="1" Height="22" Background="#64748B" Margin="8,0" VerticalAlignment="Center"/>
+
+                <!-- 3. 量測控制（F 鍵） -->
+                <Button Content="⚡ ECU連線 (F3)"
+                        Command="{Binding InitializeIncaHardwareCommand}"
+                        ToolTip="呼叫 INCA InitializeHardware() 與實體 ECU 建立硬體連線"
+                        Padding="7,4" Margin="0,0,4,0" Background="#FEF9C3" FontWeight="Bold"/>
+                <Button Content="▶ 啟動量測 (F11)"
+                        Command="{Binding StartIncaHardwareMeasureCommand}"
+                        ToolTip="呼叫 INCA StartMeasurement() 啟動量測並自動啟動本機輪詢"
+                        Padding="7,4" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
+                <Button Content="⏸ 停止量測 (F9)"
+                        Command="{Binding StopIncaHardwareMeasureCommand}"
+                        ToolTip="呼叫 INCA StopMeasurement() 控制 INCA 停止量測 (F11 → F9)"
+                        Padding="7,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
+                <Button Content="🔴 錄製 (F12)"
+                        Command="{Binding StartIncaRecordCommand}"
+                        ToolTip="呼叫 INCA StartRecording() 啟動錄製並開始計時"
+                        Padding="7,4" Margin="0,0,4,0" Background="#FCE7F3" FontWeight="Bold"/>
+                <Button Content="💾 停錄存檔"
+                        Command="{Binding StopAndSaveIncaRecordCommand}"
+                        ToolTip="選擇存檔路徑後呼叫 StopRecording(file) 存檔，並維持 F11 量測狀態"
+                        Padding="7,4" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="Bold"/>
+                <Button Content="▶ 啟動監控"
+                        Command="{Binding StartMonitorOnlyCommand}"
+                        ToolTip="僅啟動本程式 100ms 即時輪詢通訊（不呼叫 INCA F11，無 ECU 硬體時亦可讀取通道預設值）"
+                        Padding="7,4" Margin="0,0,4,0" Background="#DCFCE7"/>
+                <Button Content="⏹ 結束"
+                        Command="{Binding StopMonitorSafelyCommand}"
+                        ToolTip="中斷本程式與 INCA 的通訊輪詢，不控制 INCA"
+                        Padding="7,4" Background="#FEE2E2"/>
             </WrapPanel>
         </Border>
 

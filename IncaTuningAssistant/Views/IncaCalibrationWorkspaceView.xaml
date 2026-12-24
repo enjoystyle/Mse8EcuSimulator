@@ -10,6 +10,194 @@
         <local:CellDirtyToBrushConverter x:Key="CellDirtyToBrush"/>
         <local:AutoFuelCellBrushConverter x:Key="AutoFuelCellBrush"/>
         <local:SteadyPreviewCellBrushConverter x:Key="SteadyPreviewCellBrush"/>
+        <DataTemplate x:Key="KpiCardTemplate">
+            <Border Background="{Binding CardBackground}"
+                    BorderBrush="#CBD5E1"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="3,1.5"
+                    Margin="1.5"
+                    AllowDrop="True"
+                    DragEnter="KpiCard_DragEnter"
+                    DragOver="KpiCard_DragOver"
+                    DragLeave="KpiCard_DragLeave"
+                    Drop="KpiCard_Drop">
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="⚙ 設定上下限與警示顏色..." Click="OnKpiCardAlertSettingClick"/>
+                        <MenuItem Header="🚫 設為（不使用）" Click="OnKpiCardDisableClick"/>
+                    </ContextMenu>
+                </Border.ContextMenu>
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsSlotDisabled}" Value="True">
+                                <Setter Property="Opacity" Value="0.65"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <Grid>
+                    <Border x:Name="DropIndicatorLeft"
+                            Width="3"
+                            Background="#2563EB"
+                            CornerRadius="1.5"
+                            HorizontalAlignment="Left"
+                            Margin="-4,-2,0,-2"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False"
+                            Panel.ZIndex="10"/>
+                    <Border x:Name="DropIndicatorRight"
+                            Width="3"
+                            Background="#2563EB"
+                            CornerRadius="1.5"
+                            HorizontalAlignment="Right"
+                            Margin="0,-2,-4,-2"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False"
+                            Panel.ZIndex="10"/>
+                    <Border x:Name="DropIndicatorTop"
+                            Height="3"
+                            Background="#2563EB"
+                            CornerRadius="1.5"
+                            VerticalAlignment="Top"
+                            Margin="-3,-3,-3,0"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False"
+                            Panel.ZIndex="10"/>
+                    <Border x:Name="DropIndicatorBottom"
+                            Height="3"
+                            Background="#2563EB"
+                            CornerRadius="1.5"
+                            VerticalAlignment="Bottom"
+                            Margin="-3,0,-3,-3"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False"
+                            Panel.ZIndex="10"/>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <ComboBox Grid.Row="0"
+                                  ItemsSource="{Binding AvailableOptionsView}"
+                                  SelectedValue="{Binding SelectedChannelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectedValuePath="Name"
+                                  DisplayMemberPath="FullDisplayLabel"
+                                  ToolTip="{Binding Title}"
+                                  IsEditable="False"
+                                  DropDownOpened="KpiComboBox_DropDownOpened"
+                                  DropDownClosed="KpiComboBox_DropDownClosed"
+                                  MaxDropDownHeight="320"
+                                  FontSize="{Binding DataContext.KpiTitleFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                  Padding="1,0"
+                                  Margin="0,0,0,1">
+                            <ComboBox.ItemContainerStyle>
+                                <Style TargetType="ComboBoxItem">
+                                    <Setter Property="FontSize" Value="12"/>
+                                </Style>
+                            </ComboBox.ItemContainerStyle>
+                        <ComboBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel VirtualizationMode="Standard" />
+                            </ItemsPanelTemplate>
+                        </ComboBox.ItemsPanel>
+                        <ComboBox.Template>
+                            <ControlTemplate TargetType="ComboBox">
+                                <Grid>
+                                    <ToggleButton Name="ToggleButton"
+                                                  Focusable="False"
+                                                  IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                                  ClickMode="Press"
+                                                  Background="#FFFFFF"
+                                                  BorderBrush="#CBD5E1"
+                                                  BorderThickness="1"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  Padding="3,1">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding SelectedDisplayLabel}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       VerticalAlignment="Center"
+                                                       FontWeight="SemiBold"/>
+                                            <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0 Z"
+                                                  Fill="#475569" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </ToggleButton>
+
+                                    <Popup Name="Popup"
+                                           Placement="Bottom"
+                                           IsOpen="{TemplateBinding IsDropDownOpen}"
+                                           AllowsTransparency="True"
+                                           Focusable="False"
+                                           PopupAnimation="Slide">
+                                        <Border MinWidth="280"
+                                                MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                                Background="#FFFFFF"
+                                                BorderBrush="#3B82F6"
+                                                BorderThickness="1.5"
+                                                Padding="4">
+                                            <DockPanel>
+                                                <Border DockPanel.Dock="Top" Background="#EFF6FF" Padding="3" Margin="0,0,0,4" CornerRadius="3">
+                                                    <TextBox x:Name="PART_SearchBox"
+                                                             Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                             PreviewMouseDown="KpiSearchBox_PreviewMouseDown"
+                                                             ToolTip="點此輸入萬用字元過濾 (如 *nmot / ps*w)"
+                                                             FontSize="11" Padding="3,2"/>
+                                                </Border>
+                                                <ScrollViewer SnapsToDevicePixels="True">
+                                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                                </ScrollViewer>
+                                            </DockPanel>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+                            </ControlTemplate>
+                        </ComboBox.Template>
+                    </ComboBox>
+                    <Grid Grid.Row="1"
+                          Background="Transparent"
+                          Cursor="SizeAll"
+                          VerticalAlignment="Stretch"
+                          ToolTip="按住此區拖曳可調整監控格順序（左/右插入推移，上/下同欄垂直推移）"
+                          PreviewMouseLeftButtonDown="KpiDragHandle_PreviewMouseLeftButtonDown"
+                          PreviewMouseMove="KpiDragHandle_PreviewMouseMove">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="1,0,0,0">
+                            <TextBlock Text="{Binding ValueNumberText}"
+                                       FontSize="{Binding DataContext.KpiValueFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                       FontWeight="Bold"
+                                       FontFamily="Consolas"
+                                       Foreground="{Binding ValueForeground}"
+                                       VerticalAlignment="Bottom"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding UnitText}"
+                                       FontSize="{Binding DataContext.KpiUnitFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                       FontWeight="SemiBold"
+                                       FontFamily="Consolas"
+                                       Foreground="#475569"
+                                       VerticalAlignment="Bottom"
+                                       Margin="4,0,0,2"/>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1"
+                                   Text="⋮⋮"
+                                   FontSize="11"
+                                   Foreground="#94A3B8"
+                                   VerticalAlignment="Center"
+                                   Margin="2,0,1,0"
+                                   Opacity="0.75"/>
+                    </Grid>
+                    </Grid>
+                </Grid>
+            </Border>
+        </DataTemplate>
     </UserControl.Resources>
 
     <UserControl.InputBindings>
@@ -20,8 +208,9 @@
     <Grid Margin="6">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition x:Name="MonitorRow" Height="64" MinHeight="48"/>
+            <RowDefinition x:Name="MonitorSplitterRow" Height="5"/>
+            <RowDefinition Height="*" MinHeight="200"/>
         </Grid.RowDefinitions>
 
         <!-- 連線進度條 (僅在 IsConnectingInca == True 時顯示) -->
@@ -47,124 +236,286 @@
             </DockPanel>
         </Border>
 
-        <!-- 頂部：3 排 x 8 欄 (共 24 張) 自選即時數值卡片 -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding KpiSlots}" Margin="0,0,0,4">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <UniformGrid Rows="3" Columns="8"/>
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                    <Border Background="{Binding CardBackground}" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="4,2" Margin="1.5">
-                        <Border.ContextMenu>
-                            <ContextMenu>
-                                <MenuItem Header="⚙ 設定上下限與警示顏色..." Click="OnKpiCardAlertSettingClick"/>
-                                <MenuItem Header="🚫 設為（不使用）" Click="OnKpiCardDisableClick"/>
-                            </ContextMenu>
-                        </Border.ContextMenu>
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsSlotDisabled}" Value="True">
-                                        <Setter Property="Opacity" Value="0.65"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                        <StackPanel>
-                            <ComboBox ItemsSource="{Binding AvailableOptionsView}"
-                                      SelectedValue="{Binding SelectedChannelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                      SelectedValuePath="Name"
-                                      DisplayMemberPath="FullDisplayLabel"
-                                      ToolTip="{Binding Title}"
-                                      IsEditable="False"
-                                      DropDownOpened="KpiComboBox_DropDownOpened"
-                                      DropDownClosed="KpiComboBox_DropDownClosed"
-                                      MaxDropDownHeight="320"
-                                      FontSize="16.5"
-                                      Padding="2,1"
-                                      Margin="0,0,0,1">
-                                <ComboBox.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <VirtualizingStackPanel VirtualizationMode="Standard" />
-                                    </ItemsPanelTemplate>
-                                </ComboBox.ItemsPanel>
-                                <ComboBox.Template>
-                                    <ControlTemplate TargetType="ComboBox">
-                                        <Grid>
-                                            <ToggleButton Name="ToggleButton"
-                                                          Focusable="False"
-                                                          IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
-                                                          ClickMode="Press"
-                                                          Background="#FFFFFF"
-                                                          BorderBrush="#CBD5E1"
-                                                          BorderThickness="1"
-                                                          HorizontalContentAlignment="Stretch"
-                                                          Padding="4,2">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="14"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Grid.Column="0"
-                                                               Text="{Binding SelectedDisplayLabel}"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               VerticalAlignment="Center"
-                                                               FontWeight="SemiBold"/>
-                                                    <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0 Z"
-                                                          Fill="#475569" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                </Grid>
-                                            </ToggleButton>
-
-                                            <Popup Name="Popup"
-                                                   Placement="Bottom"
-                                                   IsOpen="{TemplateBinding IsDropDownOpen}"
-                                                   AllowsTransparency="True"
-                                                   Focusable="False"
-                                                   PopupAnimation="Slide">
-                                                <Border MinWidth="280"
-                                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                                                        Background="#FFFFFF"
-                                                        BorderBrush="#3B82F6"
-                                                        BorderThickness="1.5"
-                                                        Padding="4">
-                                                    <DockPanel>
-                                                        <Border DockPanel.Dock="Top" Background="#EFF6FF" Padding="3" Margin="0,0,0,4" CornerRadius="3">
-                                                            <TextBox x:Name="PART_SearchBox"
-                                                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                                                     PreviewMouseDown="KpiSearchBox_PreviewMouseDown"
-                                                                     ToolTip="點此輸入萬用字元過濾 (如 *nmot / ps*w)"
-                                                                     FontSize="11" Padding="3,2"/>
-                                                        </Border>
-                                                        <ScrollViewer SnapsToDevicePixels="True">
-                                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
-                                                        </ScrollViewer>
-                                                    </DockPanel>
-                                                </Border>
-                                            </Popup>
-                                        </Grid>
-                                    </ControlTemplate>
-                                </ComboBox.Template>
-                            </ComboBox>
-                            <TextBlock Text="{Binding ValueText}" FontSize="27" FontWeight="Bold" FontFamily="Consolas" Foreground="{Binding ValueForeground}" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Text="{Binding SubInfoText}" FontSize="15" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+        <!-- 頂部：可收合且可自訂幾×幾的監控格（背景持續更新全部格位） -->
+        <DockPanel Grid.Row="1" Margin="0,0,0,4">
+            <Grid DockPanel.Dock="Right" Margin="4,1.5,0,1.5">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Button Grid.Row="0"
+                        Content="{Binding MonitorExpandButtonText}"
+                        Command="{Binding ToggleMonitorExpandedCommand}"
+                        Padding="6,2"
+                        Background="#E2E8F0"
+                        BorderBrush="#CBD5E1"
+                        FontSize="11"
+                        FontWeight="SemiBold"
+                        VerticalAlignment="Stretch"
+                        ToolTip="切換精簡單列與完整展開；收合時其餘列仍於背景持續更新"/>
+                <Button x:Name="MonitorGridConfigButton"
+                        Grid.Row="1"
+                        Click="OnMonitorGridConfigClick"
+                        Margin="0,3,0,0"
+                        Padding="4,2"
+                        Background="#F1F5F9"
+                        BorderBrush="#CBD5E1"
+                        FontSize="10.5"
+                        FontWeight="SemiBold"
+                        Foreground="#334155"
+                        ToolTip="自訂監控格欄數 × 列數（超出範圍的格位僅隱藏、不刪除）">
+                    <TextBlock Text="{Binding MonitorGridLabel, StringFormat={}{0} ⚙}"/>
+                </Button>
+                <Popup x:Name="MonitorGridPopup"
+                       PlacementTarget="{Binding ElementName=MonitorGridConfigButton}"
+                       Placement="Bottom"
+                       StaysOpen="False"
+                       AllowsTransparency="True">
+                    <Border Background="#FFFFFF"
+                            BorderBrush="#64748B"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="10,8"
+                            Margin="0,2,0,0">
+                        <StackPanel Width="148">
+                            <TextBlock Text="監控格排列設定"
+                                       FontSize="11.5"
+                                       FontWeight="Bold"
+                                       Foreground="#1E293B"
+                                       Margin="0,0,0,6"/>
+                            <Grid Margin="0,0,0,5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="欄數 (Col)：" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,6,0"/>
+                                <ComboBox Grid.Column="1"
+                                          ItemsSource="{Binding MonitorColumnOptions}"
+                                          SelectedItem="{Binding MonitorColumns, Mode=TwoWay}"
+                                          FontSize="11.5"
+                                          Padding="4,2"/>
+                            </Grid>
+                            <Grid Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="列數 (Row)：" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,6,0"/>
+                                <ComboBox Grid.Column="1"
+                                          ItemsSource="{Binding MonitorRowOptions}"
+                                          SelectedItem="{Binding MonitorRows, Mode=TwoWay}"
+                                          FontSize="11.5"
+                                          Padding="4,2"/>
+                            </Grid>
+                            <TextBlock Text="調小規格僅隱藏，不清除原設定"
+                                       FontSize="10"
+                                       Foreground="#64748B"
+                                       Margin="0,2,0,0"/>
                         </StackPanel>
                     </Border>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
+                </Popup>
+            </Grid>
+            <Grid x:Name="MonitorCardsHost" SizeChanged="OnMonitorCardsHostSizeChanged">
+                <Grid.RowDefinitions>
+                    <RowDefinition x:Name="MonitorRow1Def" Height="1*"/>
+                    <RowDefinition x:Name="MonitorRow23Def" Height="0"/>
+                </Grid.RowDefinitions>
+                <ItemsControl Grid.Row="0" ItemsSource="{Binding KpiSlotsRow1}" ItemTemplate="{StaticResource KpiCardTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" Columns="{Binding MonitorColumns}"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+                <ItemsControl Grid.Row="1"
+                              ItemsSource="{Binding KpiSlotsRows2And3}"
+                              ItemTemplate="{StaticResource KpiCardTemplate}"
+                              Visibility="{Binding IsMonitorExpanded, Converter={StaticResource BoolToVis}}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="{Binding MonitorExtraRows}" Columns="{Binding MonitorColumns}"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </Grid>
+        </DockPanel>
+
+        <!-- 水平分隔條：展開（3 列）與收合精簡（1 列）皆可自由拖曳監控區與工作區高度比例 -->
+        <GridSplitter x:Name="MonitorSplitter"
+                      Grid.Row="2"
+                      Height="5"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      Cursor="SizeNS"
+                      Margin="0,0,0,2"
+                      ToolTip="拖曳調整上方監控格與下方工作區高度比例"
+                      DragCompleted="OnMonitorSplitterDragCompleted">
+            <GridSplitter.Style>
+                <Style TargetType="GridSplitter">
+                    <Setter Property="Background" Value="#E2E8F0"/>
+                    <Style.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Background" Value="#94A3B8"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </GridSplitter.Style>
+        </GridSplitter>
 
         <!-- 下方主工作區：左側標定與自動化 | 中間拖曳分隔條 | 右側收合式多軸示波器（預設收合） -->
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="LeftPaneCol" Width="*" MinWidth="360"/>
                 <ColumnDefinition x:Name="SplitterCol" Width="0"/>
                 <ColumnDefinition x:Name="RightPaneCol" Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <!-- 左側：MAP 標定編輯器 / Diff / 基礎油量 Auto-Tune -->
-            <TabControl Grid.Column="0" SelectedIndex="{Binding SelectedWorkspaceTabIndex}">
+            <!-- 左側：可摺疊分組導覽列 + 拖曳分隔條 + 持久 TabControl（切換工具不重置狀態與紀錄） -->
+            <Grid Grid.Column="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="NavPaneCol" Width="165" MinWidth="130" MaxWidth="320"/>
+                    <ColumnDefinition x:Name="NavSplitterCol" Width="5"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Top"
+                                Content="{Binding NavToggleButtonText}"
+                                Command="{Binding ToggleNavCollapsedCommand}"
+                                Background="#E2E8F0"
+                                BorderBrush="#CBD5E1"
+                                BorderThickness="0,0,0,1"
+                                Padding="4,5"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                HorizontalContentAlignment="Center"
+                                ToolTip="展開或收合左側工具導覽列"/>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ScrollViewer.Style>
+                                <Style TargetType="ScrollViewer">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsNavCollapsed}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ScrollViewer.Style>
+                            <StackPanel Margin="4,6,4,6">
+                                <TextBlock Text="基礎與比對" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" Margin="4,0,0,3"/>
+                                <Button Content="MAP / Scalar 標定" Command="{Binding SelectNavTabCommand}" CommandParameter="0" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="0">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Diff 版本比對" Command="{Binding SelectNavTabCommand}" CommandParameter="1" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="1">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="燃油/噴射變更修正" Command="{Binding SelectNavTabCommand}" CommandParameter="2" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,8" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="2">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+
+                                <Separator Margin="2,0,2,6" Background="#CBD5E1"/>
+                                <TextBlock Text="自動標定工具" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" Margin="4,0,0,3"/>
+                                <Button Content="自動基礎油量標定" Command="{Binding SelectNavTabCommand}" CommandParameter="3" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="3">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="定速多點標定" Command="{Binding SelectNavTabCommand}" CommandParameter="4" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="4">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+
+                <GridSplitter x:Name="NavSplitter"
+                              Grid.Column="1"
+                              Width="5"
+                              HorizontalAlignment="Stretch"
+                              VerticalAlignment="Stretch"
+                              ResizeBehavior="PreviousAndNext"
+                              ResizeDirection="Columns"
+                              Cursor="SizeWE"
+                              ToolTip="拖曳調整左側導覽列寬度"
+                              DragCompleted="OnNavSplitterDragCompleted">
+                    <GridSplitter.Style>
+                        <Style TargetType="GridSplitter">
+                            <Setter Property="Background" Value="#E2E8F0"/>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#94A3B8"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </GridSplitter.Style>
+                </GridSplitter>
+
+                <TabControl Grid.Column="2" SelectedIndex="{Binding SelectedWorkspaceTabIndex}" BorderThickness="1" Padding="0">
+                    <TabControl.ItemContainerStyle>
+                        <Style TargetType="TabItem">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </Style>
+                    </TabControl.ItemContainerStyle>
                 <TabItem Header="MAP / Scalar 標定">
                     <Grid Margin="6">
                         <Grid.RowDefinitions>
@@ -460,8 +811,9 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
+                            <RowDefinition Height="5"/>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="125"/>
+                            <RowDefinition Height="135"/>
                         </Grid.RowDefinitions>
 
                         <!-- 0. ECU 閉迴路溫度門檻快速開關與兩段式誤差來源切換 -->
@@ -570,8 +922,12 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 2. 目標表與正負獨立死區邊界設定 -->
-                        <GroupBox Grid.Row="2" Header="目標 MAP 與邊界條件設定" Padding="5" Margin="0,0,0,5">
+                        <!-- 2. 目標表與正負獨立死區邊界設定（可摺疊 Expander） -->
+                        <Expander Grid.Row="2" IsExpanded="False" Margin="0,0,0,4" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1">
+                            <Expander.Header>
+                                <TextBlock Text="{Binding AutoFuelSettingsSummary}" FontWeight="SemiBold" FontSize="11.5" Foreground="#0F172A"/>
+                            </Expander.Header>
+                            <GroupBox Header="目標 MAP 與邊界條件設定" Padding="5" Margin="2">
                             <StackPanel>
                                 <UniformGrid Columns="3" Margin="0,0,0,3">
                                     <DockPanel Margin="0,1,4,1">
@@ -682,6 +1038,7 @@
                                 </UniformGrid>
                             </StackPanel>
                         </GroupBox>
+                        </Expander>
 
                         <!-- 2.5 自動調整過程錄製存檔設定 -->
                         <Border Grid.Row="3" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,5">
@@ -778,17 +1135,19 @@
                             </DataGrid.CellStyle>
                         </DataGrid>
 
+                        <GridSplitter Grid.Row="6" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" Cursor="SizeNS" Background="#CBD5E1"/>
+
                         <!-- 5. 自動基礎油量標定紀錄清單工具列與 DataGrid -->
-                        <DockPanel Grid.Row="6" Margin="0,4,0,2">
-                            <TextBlock Text="自動標定紀錄清單：" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11" Margin="0,0,6,0"/>
-                            <WrapPanel Orientation="Horizontal">
-                                <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedAutoFuelRecordCommand}" Padding="6,2" Margin="0,0,4,0" Background="#FEE2E2" FontSize="11"/>
-                                <Button Content="↺ 清空清單" Command="{Binding ClearAutoFuelRecordsCommand}" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
+                        <DockPanel Grid.Row="7" Margin="0,3,0,2">
+                            <TextBlock DockPanel.Dock="Left" Text="自動標定紀錄清單：" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11" Margin="0,0,6,0"/>
+                            <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Button Content="📋 複製清單" Command="{Binding CopyAutoFuelRecordsCommand}" Padding="6,2" Margin="0,0,4,0" Background="#E0F2FE" FontSize="11"/>
-                                <Button Content="💾 匯出 CSV" Command="{Binding ExportAutoFuelRecordsCsvCommand}" Padding="6,2" Background="#DCFCE7" FontSize="11"/>
+                                <Button Content="💾 匯出 CSV" Command="{Binding ExportAutoFuelRecordsCsvCommand}" Padding="6,2" Margin="0,0,4,0" Background="#DCFCE7" FontSize="11"/>
+                                <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedAutoFuelRecordCommand}" Padding="6,2" Margin="0,0,4,0" Background="#FEE2E2" FontSize="11"/>
+                                <Button Content="↺ 清空清單" Command="{Binding ClearAutoFuelRecordsCommand}" Padding="6,2" FontSize="11"/>
                             </WrapPanel>
                         </DockPanel>
-                        <DataGrid Grid.Row="7"
+                        <DataGrid Grid.Row="8"
                                   ItemsSource="{Binding AutoFuelRecords}"
                                   SelectedItem="{Binding SelectedAutoFuelRecord, Mode=TwoWay}"
                                   AutoGenerateColumns="False"
@@ -850,7 +1209,8 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="175"/>
+                            <RowDefinition Height="185"/>
+                            <RowDefinition Height="5"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
@@ -877,8 +1237,12 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 1. 通用設定區 -->
-                        <GroupBox Grid.Row="1" Header="定速多點標定設定（動力計 / 坡度共用格點聯立求解）" Padding="5" Margin="0,0,0,5">
+                        <!-- 1. 通用設定區（可摺疊 Expander） -->
+                        <Expander Grid.Row="1" IsExpanded="False" Margin="0,0,0,4" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1">
+                            <Expander.Header>
+                                <TextBlock Text="{Binding SteadySettingsSummary}" FontWeight="SemiBold" FontSize="11.5" Foreground="#0F172A"/>
+                            </Expander.Header>
+                            <GroupBox Header="定速多點標定設定（動力計 / 坡度共用格點聯立求解）" Padding="5" Margin="2">
                             <StackPanel>
                                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
                                     <TextBlock Text="閉迴路溫度門檻:" VerticalAlignment="Center" Margin="0,0,4,0" FontSize="11"/>
@@ -1053,22 +1417,27 @@
                                 </WrapPanel>
                             </StackPanel>
                         </GroupBox>
+                        </Expander>
 
-                        <!-- 2. 操作按鈕列 -->
-                        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,5">
-                            <Button Content="📌 記錄當前穩態點" Command="{Binding RecordCurrentSteadyPointCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
-                            <Button Content="🔄 自動偵測穩態記錄" Command="{Binding ToggleAutoSteadyRecordCommand}" Padding="7,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
-                            <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedSteadyRecordCommand}" Padding="6,4" Margin="0,0,4,2" Background="#FEE2E2"/>
-                            <Button Content="↺ 清空清單" Command="{Binding ClearSteadyRecordsCommand}" Padding="6,4" Margin="0,0,4,2"/>
-                            <Button Content="📋 複製清單" Command="{Binding CopySteadyRecordsCommand}" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
-                            <Button Content="💾 匯出 CSV" Command="{Binding ExportSteadyRecordsCsvCommand}" Padding="6,4" Margin="0,0,4,2" Background="#DCFCE7"/>
-                            <Button Content="🧮 聯立計算並預覽" Command="{Binding SolveSteadyLeastSquaresCommand}" Padding="7,4" Margin="0,0,4,2" Background="#E0F2FE" FontWeight="Bold"/>
-                            <Button Content="📐 由實測點投影產生副表預覽" Command="{Binding ProjectSecondaryTablePreviewCommand}" Padding="7,4" Margin="0,0,4,2" Background="#F3E8FF" FontWeight="Bold"/>
-                            <Button Content="✔ 套用建議至 MAP" Command="{Binding ApplySteadyDeltaToMapCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="Bold"/>
-                            <Button Content="✔ 寫入選取單點" Command="{Binding ApplySelectedSteadyPointCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,4" Margin="0,0,4,2"/>
-                            <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
-                            <Button Content="↪" Command="{Binding RedoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="重做 (Ctrl+Y)" Padding="5,4" Margin="0,0,0,2"/>
-                        </WrapPanel>
+                        <!-- 2. 操作按鈕列（左側主操作 / 右側清單工具） -->
+                        <DockPanel Grid.Row="2" Margin="0,0,0,4">
+                            <WrapPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="📋 複製清單" Command="{Binding CopySteadyRecordsCommand}" Padding="6,4" Margin="0,0,4,2" Background="#E0F2FE"/>
+                                <Button Content="💾 匯出 CSV" Command="{Binding ExportSteadyRecordsCsvCommand}" Padding="6,4" Margin="0,0,4,2" Background="#DCFCE7"/>
+                                <Button Content="🗑 刪除選取" Command="{Binding DeleteSelectedSteadyRecordCommand}" Padding="6,4" Margin="0,0,4,2" Background="#FEE2E2"/>
+                                <Button Content="↺ 清空清單" Command="{Binding ClearSteadyRecordsCommand}" Padding="6,4" Margin="0,0,0,2"/>
+                            </WrapPanel>
+                            <WrapPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                                <Button Content="📌 記錄當前穩態點" Command="{Binding RecordCurrentSteadyPointCommand}" Padding="7,4" Margin="0,0,4,2" Background="#DCFCE7" FontWeight="Bold"/>
+                                <Button Content="🔄 自動偵測穩態記錄" Command="{Binding ToggleAutoSteadyRecordCommand}" Padding="7,4" Margin="0,0,4,2" Background="#FEF3C7" FontWeight="SemiBold"/>
+                                <Button Content="🧮 聯立計算並預覽" Command="{Binding SolveSteadyLeastSquaresCommand}" Padding="7,4" Margin="0,0,4,2" Background="#E0F2FE" FontWeight="Bold"/>
+                                <Button Content="📐 由實測點投影產生副表預覽" Command="{Binding ProjectSecondaryTablePreviewCommand}" Padding="7,4" Margin="0,0,4,2" Background="#F3E8FF" FontWeight="Bold"/>
+                                <Button Content="✔ 套用建議至 MAP" Command="{Binding ApplySteadyDeltaToMapCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="7,4" Margin="0,0,4,2" Background="#DBEAFE" FontWeight="Bold"/>
+                                <Button Content="✔ 寫入選取單點" Command="{Binding ApplySelectedSteadyPointCommand}" IsEnabled="{Binding CanEditCalibration}" Padding="6,4" Margin="0,0,4,2"/>
+                                <Button Content="↩" Command="{Binding UndoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="復原 (Ctrl+Z)" Padding="5,4" Margin="0,0,2,2"/>
+                                <Button Content="↪" Command="{Binding RedoCalibrationCommand}" IsEnabled="{Binding CanEditCalibration}" ToolTip="重做 (Ctrl+Y)" Padding="5,4" Margin="0,0,4,2"/>
+                            </WrapPanel>
+                        </DockPanel>
 
                         <!-- 3. 定速紀錄清單 -->
                         <DataGrid Grid.Row="3"
@@ -1128,8 +1497,10 @@
                             </DataGrid.Columns>
                         </DataGrid>
 
+                        <GridSplitter Grid.Row="4" Height="5" HorizontalAlignment="Stretch" ResizeDirection="Rows" Cursor="SizeNS" Background="#CBD5E1"/>
+
                         <!-- 4. 下方 2D MAP 預覽切換列 -->
-                        <DockPanel Grid.Row="4" Margin="0,0,0,4">
+                        <DockPanel Grid.Row="5" Margin="0,3,0,4">
                             <TextBlock Text="2D MAP 預覽檢視：" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
                             <ComboBox SelectedIndex="{Binding SteadyMapPreviewModeIndex}" Width="160" Padding="4,2" FontSize="11">
                                 <ComboBoxItem Content="建議修正 %"/>
@@ -1146,7 +1517,7 @@
 
                         <!-- 5. 下方 2D MAP 預覽區 -->
                         <DataGrid x:Name="SteadyPreviewDataGrid"
-                                  Grid.Row="5"
+                                  Grid.Row="6"
                                   ItemsSource="{Binding SteadyMapPreviewView}"
                                   AutoGenerateColumns="True"
                                   AutoGeneratingColumn="OnSteadyPreviewGeneratingColumn"
@@ -1182,6 +1553,7 @@
                     </Grid>
                 </TabItem>
             </TabControl>
+            </Grid>
 
             <GridSplitter x:Name="ScopeSplitter" Grid.Column="1" HorizontalAlignment="Stretch" Background="#CBD5E1" Cursor="SizeWE" Visibility="Collapsed"/>
 

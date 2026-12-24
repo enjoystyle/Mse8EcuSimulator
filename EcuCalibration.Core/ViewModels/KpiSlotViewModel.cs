@@ -24,6 +24,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
     [ObservableProperty] private string _searchText = string.Empty;
     [ObservableProperty] private string _title = "-";
     [ObservableProperty] private string _valueText = "-";
+    [ObservableProperty] private string _valueNumberText = "-";
+    [ObservableProperty] private string _unitText = string.Empty;
     [ObservableProperty] private string _subInfoText = "Min: - | Max: -";
     [ObservableProperty] private string _accentColor = "#1565C0";
     [ObservableProperty] private bool _isSlotDisabled;
@@ -183,6 +185,71 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         }
     }
 
+    public readonly record struct KpiSlotState(
+        string SelectedChannelName,
+        string AccentColor,
+        double? HighAlarmLimit,
+        string HighAlarmColorTag,
+        double? HighWarnLimit,
+        string HighWarnColorTag,
+        double? LowWarnLimit,
+        string LowWarnColorTag,
+        double? LowAlarmLimit,
+        string LowAlarmColorTag);
+
+    public KpiSlotState CaptureState() => new(
+        SelectedChannelName,
+        AccentColor,
+        HighAlarmLimit,
+        HighAlarmColorTag,
+        HighWarnLimit,
+        HighWarnColorTag,
+        LowWarnLimit,
+        LowWarnColorTag,
+        LowAlarmLimit,
+        LowAlarmColorTag);
+
+    public void ApplyState(KpiSlotState state)
+    {
+        _isSelectingItem = true;
+        _isSyncingText = true;
+        SuspendFilterRefresh = true;
+        try
+        {
+            SelectedChannelName = state.SelectedChannelName;
+            AccentColor = state.AccentColor;
+            HighAlarmLimit = state.HighAlarmLimit;
+            HighAlarmColorTag = state.HighAlarmColorTag;
+            HighWarnLimit = state.HighWarnLimit;
+            HighWarnColorTag = state.HighWarnColorTag;
+            LowWarnLimit = state.LowWarnLimit;
+            LowWarnColorTag = state.LowWarnColorTag;
+            LowAlarmLimit = state.LowAlarmLimit;
+            LowAlarmColorTag = state.LowAlarmColorTag;
+            SearchText = string.Empty;
+
+            UpdateSelectedDisplayLabel(SelectedChannelName);
+            RefreshFilter();
+            Refresh();
+        }
+        finally
+        {
+            _isSelectingItem = false;
+            _isSyncingText = false;
+            SuspendFilterRefresh = false;
+        }
+    }
+
+    public void SwapWith(KpiSlotViewModel other)
+    {
+        if (other == null || ReferenceEquals(this, other))
+            return;
+
+        KpiSlotState myState = CaptureState();
+        ApplyState(other.CaptureState());
+        other.ApplyState(myState);
+    }
+
     public void Refresh()
     {
         if (string.IsNullOrWhiteSpace(SelectedChannelName) || SelectedChannelName == NoneChannelId)
@@ -190,6 +257,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
             IsSlotDisabled = true;
             Title = "（不使用）";
             ValueText = "—";
+            ValueNumberText = "—";
+            UnitText = string.Empty;
             SubInfoText = "已停用";
             CardBackground = DisabledBgBrush;
             ValueForeground = DisabledTextBrush;
@@ -202,6 +271,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         {
             Title = SelectedChannelName;
             ValueText = "-";
+            ValueNumberText = "-";
+            UnitText = string.Empty;
             SubInfoText = "未找到此變數";
             CardBackground = Brushes.White;
             ValueForeground = DefaultTextBrush;
@@ -211,7 +282,10 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         double val = ch.CurrentValue;
         Title = $"{ch.Description} ({ch.Name})";
         bool hasUnit = !string.IsNullOrWhiteSpace(ch.Unit) && ch.Unit.Trim() != "-";
-        ValueText = hasUnit ? $"{val:G5} {ch.Unit.Trim()}" : $"{val:G5}";
+        string unitStr = hasUnit ? ch.Unit.Trim() : string.Empty;
+        ValueNumberText = $"{val:G5}";
+        UnitText = unitStr;
+        ValueText = hasUnit ? $"{val:G5} {unitStr}" : $"{val:G5}";
         SubInfoText = $"Min:{ch.MinText} Max:{ch.MaxText}";
 
         // 判斷優先順序：超出上限 -> 超出下限 -> 注意上限 -> 注意下限

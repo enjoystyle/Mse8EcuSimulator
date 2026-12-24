@@ -15,11 +15,29 @@ namespace Mse8EcuSimulator.Views;
 public partial class IncaCalibrationWorkspaceView : UserControl
 {
     private const double WindowSpanSec = 15.0;
+    private const string KpiSlotDragFormat = "Mse8.KpiSlotViewModel";
     private WorkstationViewModel? _vm;
     private readonly List<IYAxis> _extraDaqYAxes = new();
     private MapCurvePreviewWindow? _previewWindow;
     private bool _isScopePanelExpanded;
     private double _lastScopeTimeSec;
+    private const double DefaultExpandedMonitorHeight = 192.0;
+    private const double MinExpandedMonitorHeight = 120.0;
+    private const double DefaultCollapsedMonitorHeight = 64.0;
+    private const double MinCollapsedMonitorHeight = 48.0;
+    private const double MinWorkspaceHeight = 200.0;
+    private double _lastExpandedNavWidth = 165.0;
+    private bool _isUpdatingNavLayout;
+    private double _expandedMonitorHeight = DefaultExpandedMonitorHeight;
+    private double _collapsedMonitorHeight = DefaultCollapsedMonitorHeight;
+    private bool _isUpdatingMonitorLayout;
+    private bool _wasMonitorExpanded;
+    private enum KpiDropEdge { None, Left, Right, Top, Bottom }
+    private Point _kpiDragStartPoint;
+    private KpiSlotViewModel? _kpiDragSource;
+    private Border? _kpiDragHoveredBorder;
+    private Border? _kpiDragIndicator;
+    private KpiDropEdge _kpiDragEdge;
 
     public IncaCalibrationWorkspaceView()
     {
@@ -34,6 +52,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartPointReceived -= OnChartPointReceived;
             _vm.ChartCleared -= OnChartCleared;
             _vm.MapDataUpdated -= OnMapDataUpdated;
+            _vm.PropertyChanged -= OnVmPropertyChanged;
         }
 
         _vm = e.NewValue as WorkstationViewModel;
@@ -42,6 +61,244 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartPointReceived += OnChartPointReceived;
             _vm.ChartCleared += OnChartCleared;
             _vm.MapDataUpdated += OnMapDataUpdated;
+            _vm.PropertyChanged += OnVmPropertyChanged;
+            _lastExpandedNavWidth = Math.Clamp(_vm.NavPanelWidth > 0 ? _vm.NavPanelWidth : 165.0, 130.0, 320.0);
+            _expandedMonitorHeight = _vm.MonitorPanelExpandedHeight > 0
+                ? Math.Clamp(_vm.MonitorPanelExpandedHeight, MinExpandedMonitorHeight, 900.0)
+                : DefaultExpandedMonitorHeight;
+            _collapsedMonitorHeight = _vm.MonitorPanelCollapsedHeight > 0
+                ? Math.Clamp(_vm.MonitorPanelCollapsedHeight, MinCollapsedMonitorHeight, 600.0)
+                : DefaultCollapsedMonitorHeight;
+            _wasMonitorExpanded = _vm.IsMonitorExpanded;
+            ApplyNavPanelLayout();
+            ApplyMonitorPanelLayout();
+        }
+    }
+
+    private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_vm == null) return;
+
+        if (!_isUpdatingNavLayout)
+        {
+            if (e.PropertyName == nameof(WorkstationViewModel.IsNavCollapsed))
+            {
+                ApplyNavPanelLayout();
+            }
+            else if (e.PropertyName == nameof(WorkstationViewModel.NavPanelWidth))
+            {
+                _lastExpandedNavWidth = Math.Clamp(_vm.NavPanelWidth > 0 ? _vm.NavPanelWidth : 165.0, 130.0, 320.0);
+                if (!_vm.IsNavCollapsed)
+                    ApplyNavPanelLayout();
+            }
+        }
+
+        if (!_isUpdatingMonitorLayout)
+        {
+            if (e.PropertyName == nameof(WorkstationViewModel.IsMonitorExpanded))
+            {
+                ApplyMonitorPanelLayout();
+            }
+            else if (e.PropertyName == nameof(WorkstationViewModel.MonitorPanelExpandedHeight))
+            {
+                _expandedMonitorHeight = _vm.MonitorPanelExpandedHeight > 0
+                    ? Math.Clamp(_vm.MonitorPanelExpandedHeight, MinExpandedMonitorHeight, 900.0)
+                    : DefaultExpandedMonitorHeight;
+                if (_vm.IsMonitorExpanded)
+                    ApplyMonitorPanelLayout();
+            }
+            else if (e.PropertyName == nameof(WorkstationViewModel.MonitorPanelCollapsedHeight))
+            {
+                _collapsedMonitorHeight = _vm.MonitorPanelCollapsedHeight > 0
+                    ? Math.Clamp(_vm.MonitorPanelCollapsedHeight, MinCollapsedMonitorHeight, 600.0)
+                    : DefaultCollapsedMonitorHeight;
+                if (!_vm.IsMonitorExpanded)
+                    ApplyMonitorPanelLayout();
+            }
+            else if (e.PropertyName is nameof(WorkstationViewModel.MonitorColumns) or nameof(WorkstationViewModel.MonitorRows))
+            {
+                ApplyMonitorPanelLayout();
+            }
+        }
+    }
+
+    private void ApplyMonitorPanelLayout()
+    {
+        if (_vm == null) return;
+        _isUpdatingMonitorLayout = true;
+        try
+        {
+            MonitorSplitterRow.Height = new GridLength(5.0);
+            MonitorSplitter.Visibility = Visibility.Visible;
+
+            if (_vm.IsMonitorExpanded)
+            {
+                if (!_wasMonitorExpanded && MonitorRow.ActualHeight >= MinCollapsedMonitorHeight)
+                {
+                    _collapsedMonitorHeight = Math.Clamp(MonitorRow.ActualHeight, MinCollapsedMonitorHeight, 600.0);
+                    _vm.MonitorPanelCollapsedHeight = _collapsedMonitorHeight;
+                }
+
+                double maxAllowed = ActualHeight > 0
+                    ? Math.Max(MinExpandedMonitorHeight, ActualHeight - MinWorkspaceHeight - 40.0)
+                    : 900.0;
+                double target = Math.Clamp(
+                    _expandedMonitorHeight > 0 ? _expandedMonitorHeight : DefaultExpandedMonitorHeight,
+                    MinExpandedMonitorHeight,
+                    maxAllowed);
+
+                MonitorRow1Def.Height = new GridLength(1, GridUnitType.Star);
+                int extraRows = Math.Max(0, _vm.MonitorRows - 1);
+                MonitorRow23Def.Height = extraRows > 0
+                    ? new GridLength(extraRows, GridUnitType.Star)
+                    : new GridLength(0);
+                MonitorRow.MinHeight = MinExpandedMonitorHeight;
+                MonitorRow.MaxHeight = double.PositiveInfinity;
+                MonitorRow.Height = new GridLength(target);
+                _wasMonitorExpanded = true;
+            }
+            else
+            {
+                if (_wasMonitorExpanded && MonitorRow.ActualHeight >= MinExpandedMonitorHeight)
+                {
+                    _expandedMonitorHeight = Math.Clamp(MonitorRow.ActualHeight, MinExpandedMonitorHeight, 900.0);
+                    _vm.MonitorPanelExpandedHeight = _expandedMonitorHeight;
+                }
+
+                double maxAllowed = ActualHeight > 0
+                    ? Math.Max(MinCollapsedMonitorHeight, ActualHeight - MinWorkspaceHeight - 40.0)
+                    : 600.0;
+                double target = Math.Clamp(
+                    _collapsedMonitorHeight > 0 ? _collapsedMonitorHeight : DefaultCollapsedMonitorHeight,
+                    MinCollapsedMonitorHeight,
+                    maxAllowed);
+
+                MonitorRow1Def.Height = new GridLength(1, GridUnitType.Star);
+                MonitorRow23Def.Height = new GridLength(0);
+                MonitorRow.MinHeight = MinCollapsedMonitorHeight;
+                MonitorRow.MaxHeight = double.PositiveInfinity;
+                MonitorRow.Height = new GridLength(target);
+                _wasMonitorExpanded = false;
+            }
+        }
+        finally
+        {
+            _isUpdatingMonitorLayout = false;
+        }
+
+        Dispatcher.BeginInvoke(new Action(UpdateKpiFontSizes), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void OnMonitorSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (_vm == null) return;
+        _isUpdatingMonitorLayout = true;
+        try
+        {
+            if (_vm.IsMonitorExpanded)
+            {
+                double h = Math.Clamp(MonitorRow.ActualHeight, MinExpandedMonitorHeight, 900.0);
+                _expandedMonitorHeight = h;
+                _vm.MonitorPanelExpandedHeight = h;
+            }
+            else
+            {
+                double h = Math.Clamp(MonitorRow.ActualHeight, MinCollapsedMonitorHeight, 600.0);
+                _collapsedMonitorHeight = h;
+                _vm.MonitorPanelCollapsedHeight = h;
+            }
+        }
+        finally
+        {
+            _isUpdatingMonitorLayout = false;
+        }
+        UpdateKpiFontSizes();
+    }
+
+    private void OnMonitorCardsHostSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateKpiFontSizes();
+    }
+
+    private void OnMonitorGridConfigClick(object sender, RoutedEventArgs e)
+    {
+        MonitorGridPopup.IsOpen = !MonitorGridPopup.IsOpen;
+    }
+
+    private void UpdateKpiFontSizes()
+    {
+        if (_vm == null) return;
+        double hostH = MonitorCardsHost.ActualHeight;
+        double hostW = MonitorCardsHost.ActualWidth;
+        if (hostH <= 0 || hostW <= 0) return;
+
+        int cols = Math.Max(1, _vm.MonitorColumns);
+        int rows = _vm.IsMonitorExpanded ? Math.Max(1, _vm.MonitorRows) : 1;
+        double cellH = hostH / rows;
+        double cellW = hostW / cols;
+
+        double titleSize = Math.Clamp(Math.Min(cellH * 0.20, cellW * 0.11), 9.5, 28.0);
+        double titleBarHeight = titleSize * 1.45 + 8.0;
+        double valueAreaH = Math.Max(16.0, cellH - titleBarHeight - 6.0);
+        double availW = Math.Max(24.0, cellW - 22.0);
+        double valueSize = Math.Clamp(Math.Min(valueAreaH * 0.62, availW / 4.8), 12.0, 120.0);
+        double unitSize = Math.Clamp(valueSize * 0.55, 10.0, 64.0);
+
+        if (Math.Abs(_vm.KpiTitleFontSize - titleSize) >= 0.25)
+            _vm.KpiTitleFontSize = Math.Round(titleSize, 1);
+        if (Math.Abs(_vm.KpiValueFontSize - valueSize) >= 0.25)
+            _vm.KpiValueFontSize = Math.Round(valueSize, 1);
+        if (Math.Abs(_vm.KpiUnitFontSize - unitSize) >= 0.25)
+            _vm.KpiUnitFontSize = Math.Round(unitSize, 1);
+    }
+
+    private void ApplyNavPanelLayout()
+    {
+        if (_vm == null) return;
+        _isUpdatingNavLayout = true;
+        try
+        {
+            if (_vm.IsNavCollapsed)
+            {
+                if (NavPaneCol.ActualWidth >= 130.0)
+                {
+                    _lastExpandedNavWidth = Math.Clamp(NavPaneCol.ActualWidth, 130.0, 320.0);
+                    _vm.NavPanelWidth = _lastExpandedNavWidth;
+                }
+                NavPaneCol.MinWidth = 28.0;
+                NavPaneCol.Width = new GridLength(28.0);
+                NavSplitterCol.Width = new GridLength(0);
+                NavSplitter.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                double target = Math.Clamp(_lastExpandedNavWidth > 0 ? _lastExpandedNavWidth : 165.0, 130.0, 320.0);
+                NavPaneCol.MinWidth = 130.0;
+                NavPaneCol.MaxWidth = 320.0;
+                NavPaneCol.Width = new GridLength(target);
+                NavSplitterCol.Width = new GridLength(5.0);
+                NavSplitter.Visibility = Visibility.Visible;
+            }
+        }
+        finally
+        {
+            _isUpdatingNavLayout = false;
+        }
+    }
+
+    private void OnNavSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (_vm == null || _vm.IsNavCollapsed) return;
+        _isUpdatingNavLayout = true;
+        try
+        {
+            double width = Math.Clamp(NavPaneCol.ActualWidth, 130.0, 320.0);
+            _lastExpandedNavWidth = width;
+            _vm.NavPanelWidth = width;
+        }
+        finally
+        {
+            _isUpdatingNavLayout = false;
         }
     }
 
@@ -84,6 +341,146 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             if (!string.IsNullOrEmpty(currentSelection) && slot.SelectedChannelName != currentSelection)
                 slot.ApplySelectionSafe(currentSelection);
         }), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void KpiDragHandle_PreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not KpiSlotViewModel slot)
+            return;
+
+        _kpiDragStartPoint = e.GetPosition(null);
+        _kpiDragSource = slot;
+    }
+
+    private void KpiDragHandle_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || _kpiDragSource == null)
+            return;
+
+        if (sender is not FrameworkElement fe)
+            return;
+
+        Point currentPos = e.GetPosition(null);
+        Vector diff = currentPos - _kpiDragStartPoint;
+        if (Math.Abs(diff.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(diff.Y) < SystemParameters.MinimumVerticalDragDistance)
+            return;
+
+        KpiSlotViewModel source = _kpiDragSource;
+        _kpiDragSource = null;
+
+        try
+        {
+            var data = new DataObject(KpiSlotDragFormat, source);
+            DragDrop.DoDragDrop(fe, data, DragDropEffects.Move);
+        }
+        finally
+        {
+            ClearKpiDropHighlight();
+        }
+    }
+
+    private void KpiCard_DragEnter(object sender, DragEventArgs e) => UpdateKpiDropHighlight(sender, e);
+
+    private void KpiCard_DragOver(object sender, DragEventArgs e) => UpdateKpiDropHighlight(sender, e);
+
+    private void KpiCard_DragLeave(object sender, DragEventArgs e)
+    {
+        if (sender is Border border && ReferenceEquals(_kpiDragHoveredBorder, border))
+            ClearKpiDropHighlight();
+    }
+
+    private void KpiCard_Drop(object sender, DragEventArgs e)
+    {
+        KpiDropEdge edge = _kpiDragEdge;
+        ClearKpiDropHighlight();
+        if (_vm == null || sender is not Border border)
+            return;
+
+        if (!e.Data.GetDataPresent(KpiSlotDragFormat))
+            return;
+
+        var source = e.Data.GetData(KpiSlotDragFormat) as KpiSlotViewModel;
+        var target = border.DataContext as KpiSlotViewModel;
+        if (source != null && target != null && !ReferenceEquals(source, target))
+        {
+            if (edge == KpiDropEdge.None)
+                edge = ResolveKpiDropEdge(e.GetPosition(border), border.ActualWidth, border.ActualHeight);
+
+            if (edge is KpiDropEdge.Top or KpiDropEdge.Bottom)
+                _vm.MoveKpiSlotVertical(source, target, edge == KpiDropEdge.Bottom);
+            else
+                _vm.MoveKpiSlot(source, target, edge == KpiDropEdge.Right);
+        }
+
+        e.Handled = true;
+    }
+
+    private static KpiDropEdge ResolveKpiDropEdge(Point pos, double width, double height)
+    {
+        if (height > 0)
+        {
+            double ry = pos.Y / height;
+            if (ry <= 0.30) return KpiDropEdge.Top;
+            if (ry >= 0.70) return KpiDropEdge.Bottom;
+        }
+        return (width > 0 && pos.X / width >= 0.50) ? KpiDropEdge.Right : KpiDropEdge.Left;
+    }
+
+    private void UpdateKpiDropHighlight(object sender, DragEventArgs e)
+    {
+        if (sender is not Border border || !e.Data.GetDataPresent(KpiSlotDragFormat))
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        var source = e.Data.GetData(KpiSlotDragFormat) as KpiSlotViewModel;
+        var target = border.DataContext as KpiSlotViewModel;
+        if (source == null || target == null || ReferenceEquals(source, target))
+        {
+            e.Effects = DragDropEffects.None;
+            ClearKpiDropHighlight();
+            e.Handled = true;
+            return;
+        }
+
+        KpiDropEdge edge = ResolveKpiDropEdge(e.GetPosition(border), border.ActualWidth, border.ActualHeight);
+        e.Effects = DragDropEffects.Move;
+
+        if (border.Child is Grid innerGrid)
+        {
+            string indicatorName = edge switch
+            {
+                KpiDropEdge.Top => "DropIndicatorTop",
+                KpiDropEdge.Bottom => "DropIndicatorBottom",
+                KpiDropEdge.Right => "DropIndicatorRight",
+                _ => "DropIndicatorLeft"
+            };
+            var indicator = innerGrid.Children.OfType<Border>().FirstOrDefault(b => b.Name == indicatorName);
+            if (!ReferenceEquals(_kpiDragIndicator, indicator) || _kpiDragEdge != edge)
+            {
+                ClearKpiDropHighlight();
+                _kpiDragHoveredBorder = border;
+                _kpiDragIndicator = indicator;
+                _kpiDragEdge = edge;
+                if (_kpiDragIndicator != null)
+                    _kpiDragIndicator.Visibility = Visibility.Visible;
+            }
+        }
+        e.Handled = true;
+    }
+
+    private void ClearKpiDropHighlight()
+    {
+        if (_kpiDragIndicator != null)
+        {
+            _kpiDragIndicator.Visibility = Visibility.Collapsed;
+            _kpiDragIndicator = null;
+        }
+        _kpiDragHoveredBorder = null;
+        _kpiDragEdge = KpiDropEdge.None;
     }
 
     private void OnToggleScopePanelClick(object sender, RoutedEventArgs e)

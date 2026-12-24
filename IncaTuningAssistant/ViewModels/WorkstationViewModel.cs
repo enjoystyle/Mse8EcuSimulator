@@ -357,6 +357,25 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         string bandTag = BilinearLeastSquaresCalibrator.IsWithinTargetBand(errPct, SteadyTargetMinPct, SteadyTargetMaxPct) ? " [已達標]" : string.Empty;
         SteadyLiveReadout = $"[{srcTag}] X={x:G5} | Y={y:G5} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
 
+        if (EnableMapLiveTrackingBox && _incaTarget.IsConnected && _incaTarget.IsMonitoring &&
+            meta != null && meta.AxisX.Length > 0 && meta.AxisY.Length > 0)
+        {
+            var neighbors = BilinearLeastSquaresCalibrator.ComputeBilinearNeighbors(meta.AxisX, meta.AxisY, x, y);
+            if (neighbors.Count > 0)
+            {
+                var primary = neighbors.OrderByDescending(n => n.Weight).First();
+                UpdateSteadyLiveHitCell(primary.Row, primary.Col);
+            }
+            else
+            {
+                ClearSteadyLiveHitCell();
+            }
+        }
+        else
+        {
+            ClearSteadyLiveHitCell();
+        }
+
         if (!IsAutoSteadyDetecting)
             return;
 
@@ -1906,6 +1925,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private void StopMonitorSafely()
     {
         _incaTarget.IsMonitoring = false;
+        ClearSteadyLiveHitCell();
         IsKrkteSampling = false;
         KrkteAdvisor.IsSampling = false;
 
@@ -1924,6 +1944,15 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     [RelayCommand]
     private void StopIncaMeasurement() => StopMonitorSafely();
+
+    public string GetActiveOperationsSummaryForClosePrompt()
+    {
+        var active = new List<string>(3);
+        if (_incaTarget.IsMeasuring) active.Add("量測 (F11)");
+        if (IsIncaRecordingActive) active.Add("錄製 (F12)");
+        if (_incaTarget.IsMonitoring) active.Add("監控輪詢");
+        return string.Join("／", active);
+    }
 
     [RelayCommand]
     private async Task StartIncaRecordAsync()

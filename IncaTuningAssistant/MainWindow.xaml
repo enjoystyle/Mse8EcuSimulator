@@ -6,7 +6,8 @@
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1460"
         WindowStartupLocation="CenterScreen"
-        Background="#F4F6F9">
+        Background="#F4F6F9"
+        Closing="Window_Closing">
 
     <Grid>
         <Grid.RowDefinitions>
@@ -20,8 +21,17 @@
         <Border Grid.Row="0" Background="#1E293B" Padding="8,5">
             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <!-- 1. 檔案與配置 -->
-                <Button Content="📂 載入.DCM" Command="{Binding LoadDcmCommand}" Padding="7,4" Margin="0,0,4,0"/>
-                <Button Content="💾 匯出.DCM" Command="{Binding ExportDcmCommand}" Padding="7,4" Margin="0,0,4,0"/>
+                <Button Content="📂 DCM ▾"
+                        Click="OnToolbarDropdownButtonClick"
+                        ToolTip="載入或匯出 .DCM 檔案"
+                        Padding="7,4" Margin="0,0,4,0">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="📂 載入 .DCM" Command="{Binding LoadDcmCommand}"/>
+                            <MenuItem Header="💾 匯出 .DCM" Command="{Binding ExportDcmCommand}"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
                 <Button Content="⚙ 儲存配置" Command="{Binding SaveWorkspaceProfileCommand}" ToolTip="儲存目前監控格、警示上下限、示波器Y軸與自動標定參數配置" Padding="7,4" Margin="0,0,4,0" Background="#FEF3C7"/>
                 <Button Content="📑 讀取配置" Command="{Binding LoadWorkspaceProfileCommand}" ToolTip="讀取不同調校場景的畫面配置檔 (.json)" Padding="7,4" Margin="0,0,2,0" Background="#FEF3C7"/>
 
@@ -36,16 +46,18 @@
                         Command="{Binding RefreshIncaMetadataCacheCommand}"
                         ToolTip="強制重新同步 INCA Experiment 參數並更新版本快取"
                         Padding="7,4" Margin="0,0,4,0" Background="#E0F2FE" FontWeight="Bold"/>
-                <Button Content="📋 另存 Dataset"
-                        Command="{Binding SaveAsNewDatasetCommand}"
+                <Button Content="📋 Dataset ▾"
+                        Click="OnToolbarDropdownButtonClick"
                         IsEnabled="{Binding CanExecuteDatasetOp}"
-                        ToolTip="透過 INCA DataSet.Duplicate() 另存為新 Dataset"
-                        Padding="7,4" Margin="0,0,4,0" Background="#ECFDF5" FontWeight="Bold"/>
-                <Button Content="🔀 切換 Dataset"
-                        Command="{Binding SwitchActiveDatasetCommand}"
-                        IsEnabled="{Binding CanExecuteDatasetOp}"
-                        ToolTip="在不關閉 Experiment 的前提下切換開啟其他 Dataset (WP / RP)"
-                        Padding="7,4" Margin="0,0,4,0" Background="#F0F9FF" FontWeight="Bold"/>
+                        ToolTip="另存或切換 INCA Dataset (WP / RP)"
+                        Padding="7,4" Margin="0,0,4,0" Background="#ECFDF5" FontWeight="Bold">
+                    <Button.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="📋 另存 Dataset" Command="{Binding SaveAsNewDatasetCommand}" IsEnabled="{Binding CanExecuteDatasetOp}"/>
+                            <MenuItem Header="🔀 切換 Dataset" Command="{Binding SwitchActiveDatasetCommand}" IsEnabled="{Binding CanExecuteDatasetOp}"/>
+                        </ContextMenu>
+                    </Button.ContextMenu>
+                </Button>
                 <Button Content="斷線" Command="{Binding DisconnectIncaCommand}" Padding="7,4" Margin="0,0,2,0" ToolTip="中斷與 INCA Experiment 的綁定"/>
 
                 <Border Width="1" Height="22" Background="#64748B" Margin="8,0" VerticalAlignment="Center"/>
@@ -75,9 +87,9 @@
                         Command="{Binding StartMonitorOnlyCommand}"
                         ToolTip="僅啟動本程式 100ms 即時輪詢通訊（不呼叫 INCA F11，無 ECU 硬體時亦可讀取通道預設值）"
                         Padding="7,4" Margin="0,0,4,0" Background="#DCFCE7"/>
-                <Button Content="⏹ 結束"
+                <Button Content="■ 停止監控"
                         Command="{Binding StopMonitorSafelyCommand}"
-                        ToolTip="中斷本程式與 INCA 的通訊輪詢，不控制 INCA"
+                        ToolTip="停止本程式與 INCA 的通訊輪詢，不關閉程式亦不控制 INCA"
                         Padding="7,4" Background="#FEE2E2"/>
             </WrapPanel>
         </Border>
@@ -126,11 +138,101 @@
         <!-- 純淨 INCA 實車標定工作站 -->
         <views:IncaCalibrationWorkspaceView Grid.Row="2"/>
 
-        <!-- 底部狀態列 -->
-        <StatusBar Grid.Row="3" Background="#E9EDF2" Padding="6,2">
-            <StatusBarItem>
-                <TextBlock Text="{Binding StatusMessage}" FontWeight="SemiBold"/>
-            </StatusBarItem>
-        </StatusBar>
+        <!-- 底部狀態列（點擊可向上展開最近紀錄清單） -->
+        <Border x:Name="StatusBarContainer"
+                Grid.Row="3"
+                Background="#E9EDF2"
+                BorderBrush="#CBD5E1"
+                BorderThickness="0,1,0,0"
+                Padding="8,3"
+                Cursor="Hand"
+                MouseLeftButtonUp="OnStatusBarClick"
+                ToolTip="點擊展開最近狀態紀錄清單">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right"
+                           Text="{Binding StatusHistoryButtonText}"
+                           Foreground="#475569"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center"
+                           Margin="12,0,2,0"/>
+                <TextBlock Text="{Binding StatusMessage}"
+                           FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <Popup x:Name="StatusHistoryPopup"
+               PlacementTarget="{Binding ElementName=StatusBarContainer}"
+               Placement="Top"
+               StaysOpen="False"
+               AllowsTransparency="True">
+            <Border Background="#FFFFFF"
+                    BorderBrush="#64748B"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8"
+                    Margin="0,0,0,2"
+                    Width="780"
+                    MaxHeight="340">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <Button DockPanel.Dock="Right"
+                                Content="📋 複製全部"
+                                Command="{Binding CopyAllStatusHistoryCommand}"
+                                Padding="8,2"
+                                FontSize="11"
+                                Background="#E0F2FE"
+                                BorderBrush="#93C5FD"/>
+                        <TextBlock Text="最近狀態紀錄（最多保留 30 筆，最新在前）"
+                                   FontSize="11.5"
+                                   FontWeight="Bold"
+                                   Foreground="#1E293B"
+                                   VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ListBox ItemsSource="{Binding StatusHistory}"
+                             MaxHeight="280"
+                             BorderBrush="#E2E8F0"
+                             BorderThickness="1"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="2,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="{Binding Timestamp}"
+                                               FontFamily="Consolas"
+                                               FontSize="11"
+                                               Foreground="#64748B"
+                                               VerticalAlignment="Top"
+                                               Margin="0,1,6,0"/>
+                                    <Border Grid.Column="1"
+                                            Background="{Binding LevelBadgeBg}"
+                                            CornerRadius="3"
+                                            Padding="4,0"
+                                            Margin="0,1,6,0"
+                                            VerticalAlignment="Top">
+                                        <TextBlock Text="{Binding LevelLabel}"
+                                                   Foreground="{Binding LevelBadgeFg}"
+                                                   FontSize="10.5"
+                                                   FontWeight="SemiBold"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding Message}"
+                                               FontSize="11.5"
+                                               Foreground="#0F172A"
+                                               TextWrapping="Wrap"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+        </Popup>
     </Grid>
 </Window>

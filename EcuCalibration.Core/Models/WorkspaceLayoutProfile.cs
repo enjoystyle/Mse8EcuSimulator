@@ -144,6 +144,9 @@ public sealed class WorkspaceLayoutProfile
     public double? MonitorPanelCollapsedHeight { get; set; }
     public int? MonitorColumns { get; set; }
     public int? MonitorRows { get; set; }
+    public bool? EnableKpiFlagTint { get; set; }
+    public bool? EnableMapLiveTrackingBox { get; set; }
+    public bool? EnableMapErrorHeatmap { get; set; }
     public bool IsNavCollapsed { get; set; } = false;
     public double NavPanelWidth { get; set; } = 165.0;
     public string SelectedNavKey { get; set; } = "MAP / Scalar 標定";

@@ -188,6 +188,13 @@ public sealed class BilinearLeastSquaresCalibrator
             ? LastAccumulatedWeight[row, col]
             : 0.0;
 
+    public double GetCellSuggestedDeltaPct(int row, int col) =>
+        LastSolvedDeltaPct != null &&
+        row >= 0 && row < LastSolvedDeltaPct.GetLength(0) &&
+        col >= 0 && col < LastSolvedDeltaPct.GetLength(1)
+            ? LastSolvedDeltaPct[row, col]
+            : 0.0;
+
     public void ResetSnapshot()
     {
         InitialMapSnapshot = null;

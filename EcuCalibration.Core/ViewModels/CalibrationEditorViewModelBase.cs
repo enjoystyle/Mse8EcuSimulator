@@ -22,6 +22,31 @@ namespace Mse8EcuSimulator.ViewModels;
 
 public sealed record ParameterListItem(string Name, string ChineseName, string DisplayText);
 
+public enum StatusLogLevel { Info, Warning, Error }
+
+public sealed record StatusLogEntry(string Timestamp, string Message, StatusLogLevel Level)
+{
+    public string LevelLabel => Level switch
+    {
+        StatusLogLevel.Error => "錯誤",
+        StatusLogLevel.Warning => "警告",
+        _ => "一般"
+    };
+    public string LevelBadgeBg => Level switch
+    {
+        StatusLogLevel.Error => "#FEE2E2",
+        StatusLogLevel.Warning => "#FEF3C7",
+        _ => "#E2E8F0"
+    };
+    public string LevelBadgeFg => Level switch
+    {
+        StatusLogLevel.Error => "#B91C1C",
+        StatusLogLevel.Warning => "#B45309",
+        _ => "#334155"
+    };
+    public string FormattedLine => $"[{Timestamp}] [{LevelLabel}] {Message}";
+}
+
 /// <summary>
 /// 共用標定工作區 ViewModel 基底：封裝 DCM/A2L 載入、參數表格編輯、Diff、Undo/Redo、
 /// 自動基礎油量標定、KRKTE 噴嘴輔助、DAQ 紀錄器、8×3 KPI 看板與工作區配置檔。
@@ -55,6 +80,64 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     // =========================================================================
     // 系統狀態與視窗標題
     // =========================================================================
+    private const int MaxStatusHistoryCount = 30;
+    private DateTime _lastStatusLogUtc = DateTime.MinValue;
+    public ObservableCollection<StatusLogEntry> StatusHistory { get; } = new();
+    public string StatusHistoryButtonText => $"▲ 紀錄 ({StatusHistory.Count})";
+
+    partial void OnStatusMessageChanged(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        string msg = value.Trim();
+
+        StatusLogLevel level = StatusLogLevel.Info;
+        if (msg.Contains("失敗") || msg.Contains("例外") || msg.Contains("錯誤") ||
+            msg.Contains("❌") || msg.Contains("無法") || msg.Contains("異常") || msg.Contains("逾時"))
+        {
+            level = StatusLogLevel.Error;
+        }
+        else if (msg.Contains("⚠️") || msg.Contains("警告") || msg.Contains("唯讀") ||
+                 msg.Contains("禁止") || msg.Contains("暫停") || msg.Contains("尚未") ||
+                 msg.Contains("請先") || msg.Contains("中止") || msg.Contains("斷線") || msg.Contains("找不到"))
+        {
+            level = StatusLogLevel.Warning;
+        }
+
+        void Append()
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            if (StatusHistory.Count > 0 &&
+                string.Equals(StatusHistory[0].Message, msg, StringComparison.Ordinal) &&
+                (nowUtc - _lastStatusLogUtc).TotalSeconds < 1.0)
+            {
+                return;
+            }
+
+            _lastStatusLogUtc = nowUtc;
+            StatusHistory.Insert(0, new StatusLogEntry(DateTime.Now.ToString("HH:mm:ss"), msg, level));
+            while (StatusHistory.Count > MaxStatusHistoryCount)
+                StatusHistory.RemoveAt(StatusHistory.Count - 1);
+            OnPropertyChanged(nameof(StatusHistoryButtonText));
+        }
+
+        var app = Application.Current;
+        if (app?.Dispatcher != null && !app.Dispatcher.CheckAccess())
+            app.Dispatcher.BeginInvoke(Append);
+        else
+            Append();
+    }
+
+    [RelayCommand]
+    private void CopyAllStatusHistory()
+    {
+        if (StatusHistory.Count == 0) return;
+        try
+        {
+            Clipboard.SetText(string.Join(Environment.NewLine, StatusHistory.Select(x => x.FormattedLine)));
+        }
+        catch { }
+    }
+
     [ObservableProperty] private string _appWindowTitle = "ECU Calibration Suite";
     [ObservableProperty] private string _activeModeBadge = string.Empty;
     [ObservableProperty] private string _statusMessage = "就緒";
@@ -365,11 +448,47 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         while (KpiSlots.Count < minCount)
         {
-            KpiSlots.Add(new KpiSlotViewModel(KpiSlotViewModel.NoneChannelId, "#1565C0", KpiChannelOptions,
+            var slot = new KpiSlotViewModel(KpiSlotViewModel.NoneChannelId, "#1565C0", KpiChannelOptions,
                 name => DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))));
+                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                EnableFlagTint = EnableKpiFlagTint
+            };
+            KpiSlots.Add(slot);
         }
     }
+
+    [ObservableProperty] private bool _enableKpiFlagTint = true;
+    [ObservableProperty] private bool _enableMapLiveTrackingBox = true;
+    [ObservableProperty] private bool _enableMapErrorHeatmap = true;
+
+    public int SteadyLiveHitRow { get; private set; } = -1;
+    public int SteadyLiveHitCol { get; private set; } = -1;
+    public bool IsSteadyLiveTrackingVisible =>
+        EnableMapLiveTrackingBox && IsOnlineTargetConnected && SteadyLiveHitRow >= 0 && SteadyLiveHitCol >= 0;
+
+    partial void OnEnableKpiFlagTintChanged(bool value)
+    {
+        foreach (var slot in KpiSlots)
+        {
+            slot.EnableFlagTint = value;
+            slot.Refresh();
+        }
+    }
+
+    partial void OnEnableMapLiveTrackingBoxChanged(bool value) => SteadyPreviewVisualVersion++;
+    partial void OnEnableMapErrorHeatmapChanged(bool value) => SteadyPreviewVisualVersion++;
+
+    public void UpdateSteadyLiveHitCell(int row, int col)
+    {
+        if (SteadyLiveHitRow == row && SteadyLiveHitCol == col)
+            return;
+        SteadyLiveHitRow = row;
+        SteadyLiveHitCol = col;
+        SteadyPreviewVisualVersion++;
+    }
+
+    public void ClearSteadyLiveHitCell() => UpdateSteadyLiveHitCell(-1, -1);
 
     protected void RebuildMonitorRowCollections()
     {
@@ -673,6 +792,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         _calibration = calibration;
         _target = target;
         SteadyCalibrator.Records.CollectionChanged += OnSteadyRecordsCollectionChanged;
+        StatusHistory.Add(new StatusLogEntry(DateTime.Now.ToString("HH:mm:ss"), StatusMessage, StatusLogLevel.Info));
     }
 
     // =========================================================================
@@ -788,7 +908,10 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         {
             var slot = new KpiSlotViewModel(defaults[i], "#1565C0", KpiChannelOptions,
                 name => DaqChannels.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
-                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)));
+                        ?? KpiChannelOptions.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                EnableFlagTint = EnableKpiFlagTint
+            };
             KpiSlots.Add(slot);
         }
         RebuildMonitorRowCollections();
@@ -1211,6 +1334,9 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             MonitorPanelCollapsedHeight = Math.Clamp(MonitorPanelCollapsedHeight > 0 ? MonitorPanelCollapsedHeight : 64.0, 48.0, 600.0),
             MonitorColumns = Math.Clamp(MonitorColumns, 2, 10),
             MonitorRows = Math.Clamp(MonitorRows, 1, 6),
+            EnableKpiFlagTint = EnableKpiFlagTint,
+            EnableMapLiveTrackingBox = EnableMapLiveTrackingBox,
+            EnableMapErrorHeatmap = EnableMapErrorHeatmap,
             IsNavCollapsed = IsNavCollapsed,
             NavPanelWidth = Math.Clamp(NavPanelWidth > 0 ? NavPanelWidth : 165.0, 130.0, 320.0),
             SelectedNavKey = (SelectedWorkspaceTabIndex >= 0 && SelectedWorkspaceTabIndex < NavKeys.Length)
@@ -1465,6 +1591,9 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 _isInitializingMonitorGrid = false;
             }
             RebuildMonitorRowCollections();
+            EnableKpiFlagTint = profile.EnableKpiFlagTint ?? true;
+            EnableMapLiveTrackingBox = profile.EnableMapLiveTrackingBox ?? true;
+            EnableMapErrorHeatmap = profile.EnableMapErrorHeatmap ?? true;
             IsMonitorExpanded = profile.IsMonitorExpanded;
             NavPanelWidth = Math.Clamp(profile.NavPanelWidth > 0 ? profile.NavPanelWidth : 165.0, 130.0, 320.0);
             IsNavCollapsed = profile.IsNavCollapsed;

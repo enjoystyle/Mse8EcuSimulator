@@ -10,6 +10,8 @@
         <local:CellDirtyToBrushConverter x:Key="CellDirtyToBrush"/>
         <local:AutoFuelCellBrushConverter x:Key="AutoFuelCellBrush"/>
         <local:SteadyPreviewCellBrushConverter x:Key="SteadyPreviewCellBrush"/>
+        <local:SteadyPreviewCellBorderBrushConverter x:Key="SteadyPreviewCellBorderBrush"/>
+        <local:SteadyPreviewCellBorderThicknessConverter x:Key="SteadyPreviewCellBorderThickness"/>
         <DataTemplate x:Key="KpiCardTemplate">
             <Border Background="{Binding CardBackground}"
                     BorderBrush="#CBD5E1"
@@ -277,7 +279,7 @@
                             CornerRadius="4"
                             Padding="10,8"
                             Margin="0,2,0,0">
-                        <StackPanel Width="148">
+                        <StackPanel Width="182">
                             <TextBlock Text="監控格排列設定"
                                        FontSize="11.5"
                                        FontWeight="Bold"
@@ -311,6 +313,13 @@
                                        FontSize="10"
                                        Foreground="#64748B"
                                        Margin="0,2,0,0"/>
+                            <Separator Margin="0,5,0,5" Background="#CBD5E1"/>
+                            <CheckBox Content="啟用旗標底色提示 (0/1)"
+                                      IsChecked="{Binding EnableKpiFlagTint, Mode=TwoWay}"
+                                      FontSize="11"
+                                      Foreground="#1E293B"
+                                      Margin="0,0,0,2"
+                                      ToolTip="開啟後，單位含 0/1 或 B_ 開頭旗標值為 1 時顯示低飽和度底色（不影響右鍵數值警戒）"/>
                         </StackPanel>
                     </Border>
                 </Popup>
@@ -1512,6 +1521,17 @@
                                 <TextBlock Text="實測求解區" FontSize="11" Foreground="#1E40AF" Margin="0,0,10,0"/>
                                 <Border Background="#E9D5FF" BorderBrush="#C084FC" BorderThickness="1" Width="12" Height="12" Margin="0,0,3,0"/>
                                 <TextBlock Text="飽和平推 (Clamp)" FontSize="11" Foreground="#6B21A8"/>
+                                <CheckBox Content="即時追蹤框"
+                                          IsChecked="{Binding EnableMapLiveTrackingBox, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          Margin="14,0,10,0"
+                                          FontSize="11"
+                                          ToolTip="連線監控時，以粗外框標示目前 X/Y 軸即時命中的主格位（不覆蓋底色）"/>
+                                <CheckBox Content="誤差熱區"
+                                          IsChecked="{Binding EnableMapErrorHeatmap, Mode=TwoWay}"
+                                          VerticalAlignment="Center"
+                                          FontSize="11"
+                                          ToolTip="於「建議修正 %」檢視模式顯示淡藍↔白↔淡紅漸層色階（±10% 達最深）；切回預估數值時恢復白底"/>
                             </StackPanel>
                         </DockPanel>
 
@@ -1536,8 +1556,24 @@
                             <DataGrid.CellStyle>
                                 <Style TargetType="DataGridCell">
                                     <Setter Property="Foreground" Value="#0F172A"/>
-                                    <Setter Property="BorderBrush" Value="#E2E8F0"/>
-                                    <Setter Property="BorderThickness" Value="0,0,1,1"/>
+                                    <Setter Property="BorderBrush">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource SteadyPreviewCellBorderBrush}">
+                                                <Binding RelativeSource="{RelativeSource Self}"/>
+                                                <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                <Binding Path="DataContext.SteadyPreviewVisualVersion" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
+                                    <Setter Property="BorderThickness">
+                                        <Setter.Value>
+                                            <MultiBinding Converter="{StaticResource SteadyPreviewCellBorderThickness}">
+                                                <Binding RelativeSource="{RelativeSource Self}"/>
+                                                <Binding Path="DataContext" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                                <Binding Path="DataContext.SteadyPreviewVisualVersion" RelativeSource="{RelativeSource AncestorType=UserControl}"/>
+                                            </MultiBinding>
+                                        </Setter.Value>
+                                    </Setter>
                                     <Setter Property="Background">
                                         <Setter.Value>
                                             <MultiBinding Converter="{StaticResource SteadyPreviewCellBrush}">

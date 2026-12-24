@@ -16,6 +16,12 @@ public sealed partial class KpiSlotViewModel : ObservableObject
     private static readonly Brush DefaultTextBrush = CreateFrozenBrush(Color.FromRgb(15, 23, 42));
     private static readonly Brush DisabledBgBrush = CreateFrozenBrush(Color.FromRgb(241, 245, 249));
     private static readonly Brush DisabledTextBrush = CreateFrozenBrush(Color.FromRgb(100, 116, 139));
+    private static readonly Brush FlagActiveGreenBg = CreateFrozenBrush(Color.FromRgb(0xDC, 0xFC, 0xE7));
+    private static readonly Brush FlagActiveGreenFg = CreateFrozenBrush(Color.FromRgb(0x16, 0x65, 0x34));
+    private static readonly Brush FlagActiveOrangeBg = CreateFrozenBrush(Color.FromRgb(0xFF, 0xED, 0xD5));
+    private static readonly Brush FlagActiveOrangeFg = CreateFrozenBrush(Color.FromRgb(0x9A, 0x34, 0x12));
+
+    public bool EnableFlagTint { get; set; } = true;
 
     private readonly Func<string, DaqChannelItem?> _channelLookup;
 
@@ -303,11 +309,56 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         {
             ApplyColorTag(activeColorTag);
         }
+        else if (EnableFlagTint && IsFlagChannel(ch) && Math.Abs(val) >= 0.5)
+        {
+            if (IsWarningTypeFlag(ch))
+            {
+                CardBackground = FlagActiveOrangeBg;
+                ValueForeground = FlagActiveOrangeFg;
+            }
+            else
+            {
+                CardBackground = FlagActiveGreenBg;
+                ValueForeground = FlagActiveGreenFg;
+            }
+        }
         else
         {
             CardBackground = Brushes.White;
             ValueForeground = DefaultTextBrush;
         }
+    }
+
+    private static bool IsFlagChannel(DaqChannelItem ch)
+    {
+        string unit = (ch.Unit ?? string.Empty).Trim();
+        if (unit.Contains("0/1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "bool", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "boolean", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "flag", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "bit", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "0..1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "0~1", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string desc = ch.Description ?? string.Empty;
+        if (desc.Contains("[0/1]", StringComparison.OrdinalIgnoreCase) ||
+            desc.Contains("(0/1)", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return (ch.Name ?? string.Empty).StartsWith("B_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsWarningTypeFlag(DaqChannelItem ch)
+    {
+        string name = ch.Name ?? string.Empty;
+        return name.StartsWith("B_sa", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("fuelcut", StringComparison.OrdinalIgnoreCase) ||
+               (ch.Description ?? string.Empty).Contains("斷油", StringComparison.OrdinalIgnoreCase);
     }
 
     private void ApplyColorTag(string tag)

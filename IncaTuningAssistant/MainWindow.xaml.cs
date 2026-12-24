@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Windows;
 using Mse8EcuSimulator.ViewModels;
 
@@ -7,6 +8,7 @@ namespace Mse8EcuSimulator;
 public partial class MainWindow : Window
 {
     private readonly WorkstationViewModel _vm;
+    private bool _skipCloseConfirmation;
 
     public MainWindow()
     {
@@ -27,6 +29,7 @@ public partial class MainWindow : Window
             }
             finally
             {
+                _skipCloseConfirmation = true;
                 Close();
                 Application.Current?.Shutdown(0);
             }
@@ -55,10 +58,56 @@ public partial class MainWindow : Window
             }
             finally
             {
+                _skipCloseConfirmation = true;
                 Close();
                 Application.Current?.Shutdown(0);
             }
         }
+    }
+
+    private void OnToolbarDropdownButtonClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button btn || btn.ContextMenu == null) return;
+        btn.ContextMenu.PlacementTarget = btn;
+        btn.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        btn.ContextMenu.DataContext = DataContext;
+        btn.ContextMenu.IsOpen = true;
+    }
+
+    private void OnStatusBarClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        StatusHistoryPopup.IsOpen = !StatusHistoryPopup.IsOpen;
+    }
+
+    private void Window_Closing(object? sender, CancelEventArgs e)
+    {
+        if (_skipCloseConfirmation) return;
+
+        string activeOps = _vm.GetActiveOperationsSummaryForClosePrompt();
+        MessageBoxResult result;
+        if (!string.IsNullOrEmpty(activeOps))
+        {
+            result = MessageBox.Show(
+                this,
+                $"目前正在{activeOps}中，確定要關閉 INCA Tuning Assistant 嗎？\n（關閉本程式不會結束外部 INCA）",
+                "確認關閉程式",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+        }
+        else
+        {
+            result = MessageBox.Show(
+                this,
+                "確定要關閉 INCA Tuning Assistant 嗎？",
+                "確認關閉程式",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.No);
+        }
+
+        if (result != MessageBoxResult.Yes)
+            e.Cancel = true;
     }
 
     protected override void OnClosed(EventArgs e)

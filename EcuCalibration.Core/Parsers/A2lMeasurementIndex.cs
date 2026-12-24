@@ -8,7 +8,7 @@ using Mse8EcuSimulator.Services;
 
 namespace Mse8EcuSimulator.Parsers;
 
-public sealed record A2lMeasureEntry(string Name, string Description, string Unit)
+public sealed record A2lMeasureEntry(string Name, string Description, string Unit, int? DefaultDecimalPlaces = null)
 {
     public string DisplayLabel => string.IsNullOrWhiteSpace(Description)
         ? Name
@@ -19,10 +19,23 @@ public sealed record A2lCharEntry(string Name, DcmBlockKind Kind, string Descrip
 
 public static class A2lMeasurementIndex
 {
-    // 1. 提取 COMPU_METHOD 單位 (/begin COMPU_METHOD <name> "<longId>" <type> "<format>" "<unit>")
+    // 1. 提取 COMPU_METHOD 格式與單位 (/begin COMPU_METHOD <name> "<longId>" <type> "<format>" "<unit>")
     private static readonly Regex CompuMethodUnitRegex = new(
-        @"/begin\s+COMPU_METHOD\s+""?([^\s""/]+)""?\s+""[^""]*""\s+[A-Z_]+\s+""[^""]*""\s+""([^""]*)""",
+        @"/begin\s+COMPU_METHOD\s+""?([^\s""/]+)""?\s+""[^""]*""\s+[A-Z_]+\s+""([^""]*)""\s+""([^""]*)""",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex FormatDecimalsRegex = new(
+        @"\.(\d+)",
+        RegexOptions.Compiled);
+
+    private static int? TryParseFormatDecimals(string? fmt)
+    {
+        if (string.IsNullOrWhiteSpace(fmt)) return null;
+        var m = FormatDecimalsRegex.Match(fmt);
+        if (m.Success && int.TryParse(m.Groups[1].Value, out int dec))
+            return Math.Clamp(dec, 0, 4);
+        return null;
+    }
 
     // 2. 提取即時量測變數 (/begin MEASUREMENT) — 確保收錄所有變數含 BIT_MASK / VIRTUAL / B_ 狀態旗標並提取 conversion 以反查 UNIT
     private static readonly Regex MeasBlockRegex = new(
@@ -48,6 +61,7 @@ public static class A2lMeasurementIndex
         var charList = new List<A2lCharEntry>(4096);
         var charZhMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var compuMethodUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var compuMethodDecimals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         string content = File.ReadAllText(a2lFilePath, Encoding.GetEncoding(1252));
@@ -55,9 +69,16 @@ public static class A2lMeasurementIndex
         foreach (Match cm in CompuMethodUnitRegex.Matches(content))
         {
             string cmName = cm.Groups[1].Value.Trim();
-            string unit = cm.Groups[2].Value.Trim();
-            if (!string.IsNullOrEmpty(cmName) && !string.IsNullOrEmpty(unit) && unit != "-")
-                compuMethodUnits[cmName] = unit;
+            string fmt = cm.Groups[2].Value.Trim();
+            string unit = cm.Groups[3].Value.Trim();
+            if (!string.IsNullOrEmpty(cmName))
+            {
+                if (!string.IsNullOrEmpty(unit) && unit != "-")
+                    compuMethodUnits[cmName] = unit;
+                int? dec = TryParseFormatDecimals(fmt);
+                if (dec.HasValue)
+                    compuMethodDecimals[cmName] = dec.Value;
+            }
         }
 
         foreach (Match m in MeasBlockRegex.Matches(content))
@@ -71,8 +92,11 @@ public static class A2lMeasurementIndex
             string unit = (!string.IsNullOrEmpty(convName) && compuMethodUnits.TryGetValue(convName, out string? foundUnit))
                 ? foundUnit
                 : string.Empty;
+            int? dec = (!string.IsNullOrEmpty(convName) && compuMethodDecimals.TryGetValue(convName, out int foundDec))
+                ? foundDec
+                : null;
             string zhDesc = EcuVariableChineseDictionary.ResolveChineseDescription(varName, rawEnDesc);
-            results.Add(new A2lMeasureEntry(varName, zhDesc, unit));
+            results.Add(new A2lMeasureEntry(varName, zhDesc, unit, dec));
         }
 
         foreach (Match m in CharBlockRegex.Matches(content))

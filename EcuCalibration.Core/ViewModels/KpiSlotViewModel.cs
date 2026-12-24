@@ -36,6 +36,24 @@ public sealed partial class KpiSlotViewModel : ObservableObject
     [ObservableProperty] private string _accentColor = "#1565C0";
     [ObservableProperty] private bool _isSlotDisabled;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDecimalAuto))]
+    [NotifyPropertyChangedFor(nameof(IsDecimal0))]
+    [NotifyPropertyChangedFor(nameof(IsDecimal1))]
+    [NotifyPropertyChangedFor(nameof(IsDecimal2))]
+    [NotifyPropertyChangedFor(nameof(IsDecimal3))]
+    [NotifyPropertyChangedFor(nameof(IsDecimal4))]
+    private int? _decimalPlacesOverride;
+
+    public bool IsDecimalAuto => !DecimalPlacesOverride.HasValue;
+    public bool IsDecimal0 => DecimalPlacesOverride == 0;
+    public bool IsDecimal1 => DecimalPlacesOverride == 1;
+    public bool IsDecimal2 => DecimalPlacesOverride == 2;
+    public bool IsDecimal3 => DecimalPlacesOverride == 3;
+    public bool IsDecimal4 => DecimalPlacesOverride == 4;
+
+    partial void OnDecimalPlacesOverrideChanged(int? value) => Refresh();
+
     // 4 段警示數值與獨立配色 (BgHex|TextHex)
     [ObservableProperty] private double? _highAlarmLimit;
     [ObservableProperty] private string _highAlarmColorTag = "#FEE2E2|#B91C1C"; // 紅
@@ -201,7 +219,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         double? LowWarnLimit,
         string LowWarnColorTag,
         double? LowAlarmLimit,
-        string LowAlarmColorTag);
+        string LowAlarmColorTag,
+        int? DecimalPlacesOverride = null);
 
     public KpiSlotState CaptureState() => new(
         SelectedChannelName,
@@ -213,7 +232,8 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         LowWarnLimit,
         LowWarnColorTag,
         LowAlarmLimit,
-        LowAlarmColorTag);
+        LowAlarmColorTag,
+        DecimalPlacesOverride);
 
     public void ApplyState(KpiSlotState state)
     {
@@ -232,6 +252,7 @@ public sealed partial class KpiSlotViewModel : ObservableObject
             LowWarnColorTag = state.LowWarnColorTag;
             LowAlarmLimit = state.LowAlarmLimit;
             LowAlarmColorTag = state.LowAlarmColorTag;
+            DecimalPlacesOverride = state.DecimalPlacesOverride;
             SearchText = string.Empty;
 
             UpdateSelectedDisplayLabel(SelectedChannelName);
@@ -289,9 +310,11 @@ public sealed partial class KpiSlotViewModel : ObservableObject
         Title = $"{ch.Description} ({ch.Name})";
         bool hasUnit = !string.IsNullOrWhiteSpace(ch.Unit) && ch.Unit.Trim() != "-";
         string unitStr = hasUnit ? ch.Unit.Trim() : string.Empty;
-        ValueNumberText = $"{val:G5}";
+        int decimals = ResolveDecimalPlaces(ch);
+        string numText = val.ToString($"F{decimals}", System.Globalization.CultureInfo.InvariantCulture);
+        ValueNumberText = numText;
         UnitText = unitStr;
-        ValueText = hasUnit ? $"{val:G5} {unitStr}" : $"{val:G5}";
+        ValueText = hasUnit ? $"{numText} {unitStr}" : numText;
         SubInfoText = $"Min:{ch.MinText} Max:{ch.MaxText}";
 
         // 判斷優先順序：超出上限 -> 超出下限 -> 注意上限 -> 注意下限
@@ -327,6 +350,32 @@ public sealed partial class KpiSlotViewModel : ObservableObject
             CardBackground = Brushes.White;
             ValueForeground = DefaultTextBrush;
         }
+    }
+
+    private int ResolveDecimalPlaces(DaqChannelItem ch)
+    {
+        if (DecimalPlacesOverride.HasValue)
+            return Math.Clamp(DecimalPlacesOverride.Value, 0, 4);
+
+        if (ch.DefaultDecimalPlaces.HasValue)
+            return Math.Clamp(ch.DefaultDecimalPlaces.Value, 0, 4);
+
+        if (IsFlagChannel(ch))
+            return 0;
+
+        string unit = (ch.Unit ?? string.Empty).Trim();
+        if (string.Equals(unit, "step", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "steps", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "cnt", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "count", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "idx", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "enum", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(unit, "gear", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        return 2;
     }
 
     private static bool IsFlagChannel(DaqChannelItem ch)

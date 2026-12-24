@@ -22,6 +22,7 @@ public sealed partial class DaqChannelItem : ObservableObject
     public string ColorHex { get; }
     public Func<EcuState, double> Getter { get; }
     public bool IsCustomAdded { get; set; } = false;
+    public int? DefaultDecimalPlaces { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(DisplayLabel))]

@@ -355,7 +355,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         double targetVal = ComputeSteadyTargetValue(x, y, meta, tryReadChannel, useO2Now);
         double errPct = ComputeSteadyErrorPct(measured, targetVal, useO2Now);
         string bandTag = BilinearLeastSquaresCalibrator.IsWithinTargetBand(errPct, SteadyTargetMinPct, SteadyTargetMaxPct) ? " [已達標]" : string.Empty;
-        SteadyLiveReadout = $"[{srcTag}] X={x:G5} | Y={y:G5} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
+        SteadyLiveReadout = $"[{srcTag}] X={x:F2} | Y={y:F2} | 實測={measured:F3} | 目標={targetVal:F3} | 誤差={errPct:+0.00;-0.00;0.00}%{bandTag}";
 
         if (EnableMapLiveTrackingBox && _incaTarget.IsConnected && _incaTarget.IsMonitoring &&
             meta != null && meta.AxisX.Length > 0 && meta.AxisY.Length > 0)

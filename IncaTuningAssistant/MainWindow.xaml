@@ -5,6 +5,7 @@
         Title="{Binding AppWindowTitle}"
         Icon="pack://application:,,,/Assets/app.ico"
         Height="880" Width="1460"
+        MinWidth="960" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         Background="#F4F6F9"
         Closing="Window_Closing">

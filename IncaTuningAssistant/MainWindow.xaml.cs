@@ -84,12 +84,20 @@ public partial class MainWindow : Window
         if (_skipCloseConfirmation) return;
 
         string activeOps = _vm.GetActiveOperationsSummaryForClosePrompt();
+        string unsaved = _vm.GetUnsavedChangesSummary();
         MessageBoxResult result;
-        if (!string.IsNullOrEmpty(activeOps))
+        if (!string.IsNullOrEmpty(activeOps) || !string.IsNullOrEmpty(unsaved))
         {
+            var lines = new System.Collections.Generic.List<string>(3);
+            if (!string.IsNullOrEmpty(activeOps))
+                lines.Add($"目前正在{activeOps}中。");
+            if (!string.IsNullOrEmpty(unsaved))
+                lines.Add($"尚有未寫入 INCA 或未儲存的變更（{unsaved}）。");
+            lines.Add("確定要關閉 INCA Tuning Assistant 嗎？（關閉本程式不會結束外部 INCA）");
+
             result = MessageBox.Show(
                 this,
-                $"目前正在{activeOps}中，確定要關閉 INCA Tuning Assistant 嗎？\n（關閉本程式不會結束外部 INCA）",
+                string.Join("\n", lines),
                 "確認關閉程式",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,

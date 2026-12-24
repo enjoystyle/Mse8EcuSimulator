@@ -260,7 +260,92 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private bool _isDaqRecording = true;
     [ObservableProperty] private string _daqStatusText = "已錄製 0 筆樣本";
     [ObservableProperty] private string _watchFilterText = string.Empty;
-    [ObservableProperty] private int _modifiedCellCount;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCalibrationMapDirty))]
+    [NotifyPropertyChangedFor(nameof(NavMapLabel))]
+    [NotifyPropertyChangedFor(nameof(NavDiffLabel))]
+    [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
+    private int _modifiedCellCount;
+
+    public bool IsCalibrationMapDirty => ModifiedCellCount > 0;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NavAutoFuelLabel))]
+    [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
+    private bool _isAutoFuelDirty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NavSteadyLabel))]
+    [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
+    private bool _isSteadyDirty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
+    private bool _isLayoutConfigDirty;
+
+    public bool HasUnsavedChanges => IsCalibrationMapDirty || IsAutoFuelDirty || IsSteadyDirty || IsLayoutConfigDirty;
+    public string NavMapLabel => IsCalibrationMapDirty ? "MAP / Scalar 標定 *" : "MAP / Scalar 標定";
+    public string NavDiffLabel => IsCalibrationMapDirty ? "Diff 版本比對 *" : "Diff 版本比對";
+    public string NavAutoFuelLabel => IsAutoFuelDirty ? "自動基礎油量標定 *" : "自動基礎油量標定";
+    public string NavSteadyLabel => IsSteadyDirty ? "定速多點標定 *" : "定速多點標定";
+
+    public event Action? LayoutResetRequested;
+    private bool _isLoadingProfile;
+
+    public void MarkLayoutDirty()
+    {
+        if (!_isLoadingProfile && !_isInitializingMonitorGrid)
+            IsLayoutConfigDirty = true;
+    }
+
+    public string GetUnsavedChangesSummary()
+    {
+        var parts = new List<string>(4);
+        if (IsCalibrationMapDirty) parts.Add("MAP / Scalar 標定變更");
+        if (IsAutoFuelDirty) parts.Add("自動基礎油量標定紀錄");
+        if (IsSteadyDirty) parts.Add("定速多點標定變更");
+        if (IsLayoutConfigDirty) parts.Add("版面配置變更");
+        return string.Join("、", parts);
+    }
+
+    [RelayCommand]
+    private void ResetWorkspaceLayout()
+    {
+        var result = MessageBox.Show(
+            "確定要將版面配置重設回預設值嗎？\n（將恢復 8×3 監控格、預設高度與導覽寬度，以及各項顯示開關；不會斷開 INCA 連線或清除已記錄的標定點位）",
+            "重置版面配置",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question,
+            MessageBoxResult.No);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        _isInitializingMonitorGrid = true;
+        try
+        {
+            MonitorColumns = 8;
+            MonitorRows = 3;
+            MonitorPanelExpandedHeight = 192.0;
+            MonitorPanelCollapsedHeight = 64.0;
+            IsMonitorExpanded = false;
+            NavPanelWidth = 165.0;
+            IsNavCollapsed = false;
+            EnableKpiFlagTint = true;
+            EnableMapLiveTrackingBox = true;
+            EnableMapErrorHeatmap = true;
+            MapGridFontSize = 12.0;
+            MapGridColumnWidth = 68.0;
+        }
+        finally
+        {
+            _isInitializingMonitorGrid = false;
+        }
+
+        RebuildMonitorRowCollections();
+        LayoutResetRequested?.Invoke();
+        MarkLayoutDirty();
+        StatusMessage = "已重置版面配置為預設值（8×3、預設比例與顯示開關；連線與標定資料未受影響）";
+    }
     [ObservableProperty] private int _dirtyVersion;
     [ObservableProperty] private DataView? _autoTuneTableView;
     [ObservableProperty] private string _autoTuneSummaryText = "穩態樣本數：0（需熱車 >= 65°C 且 O2 閉環穩定運行）";
@@ -433,7 +518,10 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         if (value < 2) { MonitorColumns = 2; return; }
         if (value > 10) { MonitorColumns = 10; return; }
         if (!_isInitializingMonitorGrid)
+        {
             RebuildMonitorRowCollections();
+            MarkLayoutDirty();
+        }
     }
 
     partial void OnMonitorRowsChanged(int value)
@@ -441,7 +529,10 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         if (value < 1) { MonitorRows = 1; return; }
         if (value > 6) { MonitorRows = 6; return; }
         if (!_isInitializingMonitorGrid)
+        {
             RebuildMonitorRowCollections();
+            MarkLayoutDirty();
+        }
     }
 
     protected void EnsureKpiSlotCapacity(int minCount)
@@ -474,10 +565,20 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             slot.EnableFlagTint = value;
             slot.Refresh();
         }
+        MarkLayoutDirty();
     }
 
-    partial void OnEnableMapLiveTrackingBoxChanged(bool value) => SteadyPreviewVisualVersion++;
-    partial void OnEnableMapErrorHeatmapChanged(bool value) => SteadyPreviewVisualVersion++;
+    partial void OnEnableMapLiveTrackingBoxChanged(bool value)
+    {
+        SteadyPreviewVisualVersion++;
+        MarkLayoutDirty();
+    }
+
+    partial void OnEnableMapErrorHeatmapChanged(bool value)
+    {
+        SteadyPreviewVisualVersion++;
+        MarkLayoutDirty();
+    }
 
     public void UpdateSteadyLiveHitCell(int row, int col)
     {
@@ -757,12 +858,14 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         }
 
         AutoRefreshSteadyPreviewIfModeA();
+        IsSteadyDirty = SteadyCalibrator.Records.Count > 0;
     }
 
     private void OnSteadyRecordPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(SteadyPointRecord.IsEnabled))
             AutoRefreshSteadyPreviewIfModeA();
+        IsSteadyDirty = SteadyCalibrator.Records.Count > 0;
     }
 
     private void AutoRefreshSteadyPreviewIfModeA()
@@ -792,6 +895,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         _calibration = calibration;
         _target = target;
         SteadyCalibrator.Records.CollectionChanged += OnSteadyRecordsCollectionChanged;
+        AutoFuelRecords.CollectionChanged += (_, _) => IsAutoFuelDirty = AutoFuelRecords.Count > 0;
         StatusHistory.Add(new StatusLogEntry(DateTime.Now.ToString("HH:mm:ss"), StatusMessage, StatusLogLevel.Info));
     }
 
@@ -1010,10 +1114,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         var savedSlotNames = KpiSlots.Select(s => s.SelectedChannelName).ToList();
         var a2lUnitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var a2lDecMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in entries)
         {
             if (IsValidUnit(m.Unit))
                 a2lUnitMap[m.Name] = m.Unit.Trim();
+            if (m.DefaultDecimalPlaces.HasValue)
+                a2lDecMap[m.Name] = m.DefaultDecimalPlaces.Value;
         }
 
         var list = new List<DaqChannelItem>
@@ -1032,6 +1139,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             {
                 if (!IsValidUnit(existing.Unit) && a2lUnitMap.TryGetValue(existing.Name, out string? u))
                     existing.Unit = u;
+                if (a2lDecMap.TryGetValue(existing.Name, out int d))
+                    existing.DefaultDecimalPlaces = d;
                 list.Add(existing);
             }
         }
@@ -1042,7 +1151,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             string unit = IsValidUnit(m.Unit) ? m.Unit.Trim() : string.Empty;
             list.Add(new DaqChannelItem(m.Name, m.Description, unit, "#2563EB", _ => 0, false)
             {
-                DeviceName = "A2L"
+                DeviceName = "A2L",
+                DefaultDecimalPlaces = m.DefaultDecimalPlaces
             });
         }
 
@@ -1104,6 +1214,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         }
 
         KpiSlots[targetIdx].ApplyState(draggedState);
+        MarkLayoutDirty();
         StatusMessage = $"已移動監控格：第 {srcIdx + 1} 格 → 第 {targetIdx + 1} 格";
     }
 
@@ -1153,6 +1264,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         for (int i = 0; i < colIndices.Count; i++)
             KpiSlots[colIndices[i]].ApplyState(states[i]);
 
+        MarkLayoutDirty();
         StatusMessage = $"已垂直移動監控格（第 {srcCol + 1} 欄）：第 {srcRow + 1} 列 → 第 {targetRow + 1} 列";
     }
 
@@ -1167,6 +1279,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             return;
 
         source.SwapWith(target);
+        MarkLayoutDirty();
         StatusMessage = $"已交換監控格位置：第 {srcIdx + 1} 格 ↔ 第 {dstIdx + 1} 格";
     }
 
@@ -1356,7 +1469,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 LowWarnLimit = slot.LowWarnLimit,
                 LowWarnColorTag = slot.LowWarnColorTag,
                 LowAlarmLimit = slot.LowAlarmLimit,
-                LowAlarmColorTag = slot.LowAlarmColorTag
+                LowAlarmColorTag = slot.LowAlarmColorTag,
+                DecimalPlacesOverride = slot.DecimalPlacesOverride
             });
         }
 
@@ -1374,6 +1488,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
         string json = JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(dlg.FileName, json);
+        IsLayoutConfigDirty = false;
         StatusMessage = $"已儲存工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
     }
 
@@ -1387,6 +1502,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         };
         if (dlg.ShowDialog() != true) return;
 
+        _isLoadingProfile = true;
         try
         {
             var profile = JsonSerializer.Deserialize<WorkspaceLayoutProfile>(File.ReadAllText(dlg.FileName));
@@ -1457,6 +1573,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 KpiSlots[i].LowWarnColorTag = sCfg.LowWarnColorTag;
                 KpiSlots[i].LowAlarmLimit = sCfg.LowAlarmLimit;
                 KpiSlots[i].LowAlarmColorTag = sCfg.LowAlarmColorTag;
+                KpiSlots[i].DecimalPlacesOverride = sCfg.DecimalPlacesOverride;
                 KpiSlots[i].Refresh();
             }
 
@@ -1616,11 +1733,16 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             RefreshSteadyAxisUnitHints();
             RefreshCurrentKrkteReadout();
             RefreshO2TempThresholdReadout();
+            IsLayoutConfigDirty = false;
             StatusMessage = $"已載入工作站畫面配置：{Path.GetFileName(dlg.FileName)}";
         }
         catch (Exception ex)
         {
             MessageBox.Show($"讀取畫面配置檔失敗：{ex.Message}", "讀取配置失敗", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _isLoadingProfile = false;
         }
     }
 
@@ -1838,6 +1960,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         SteadyCalibrator.Records.Clear();
         SteadyCalibrator.ResetSnapshot();
         RebuildSteadyMapPreviewView();
+        IsSteadyDirty = false;
         SteadyStatusBanner = "已清空定速紀錄與求解預覽";
     }
 
@@ -1869,6 +1992,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         };
         if (dlg.ShowDialog() != true) return;
         File.WriteAllText(dlg.FileName, SteadyRecordExportHelper.FormatRecordsAsCsv(SteadyCalibrator.Records, isAutoFuel: false), new System.Text.UTF8Encoding(true));
+        IsSteadyDirty = false;
         StatusMessage = $"已匯出 {SteadyCalibrator.Records.Count} 筆定速紀錄至 {Path.GetFileName(dlg.FileName)}";
     }
 
@@ -1886,6 +2010,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         AutoFuelRecords.Clear();
         SelectedAutoFuelRecord = null;
+        IsAutoFuelDirty = false;
         StatusMessage = "已清空自動基礎油量標定紀錄清單";
     }
 
@@ -1917,6 +2042,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         };
         if (dlg.ShowDialog() != true) return;
         File.WriteAllText(dlg.FileName, SteadyRecordExportHelper.FormatRecordsAsCsv(AutoFuelRecords, isAutoFuel: true), new System.Text.UTF8Encoding(true));
+        IsAutoFuelDirty = false;
         StatusMessage = $"已匯出 {AutoFuelRecords.Count} 筆自動標定紀錄至 {Path.GetFileName(dlg.FileName)}";
     }
 
@@ -1957,6 +2083,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 ? $"原始 {activeCount} 筆 → 合併為 {eqCount} 組"
                 : $"參與 {activeCount} 筆定速點";
             double avgAbsRes = resList.Count > 0 ? resList.Average() : 0;
+            if (eqCount > 0) IsSteadyDirty = true;
             SteadyStatusBanner = $"🧮 聯立求解完成（{eqText}，λ={SteadyLambda:G3}，平均預估殘差 {avgAbsRes:F2}%），請檢視下方預覽後按「套用建議至 MAP」";
         }
     }
@@ -2010,6 +2137,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             RebuildSteadyMapPreviewView();
 
         SteadyPreviewVisualVersion++;
+        IsSteadyDirty = true;
         SteadyStatusBanner = $"📐 副表投影預覽完成（採用 {result.UsedPointCount} 筆實測點，飽和區平推 {result.ClampedCellCount} 格以紫底標示；確認後按「✔ 套用建議至 MAP」才寫入 ECU）";
     }
 
@@ -2096,6 +2224,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         if (string.Equals(SelectedParameterName, meta.Name, StringComparison.OrdinalIgnoreCase))
             LoadSelectedParameterToEditor(meta.Name);
 
+        IsSteadyDirty = false;
         SteadyStatusBanner = $"✔ 已套用聯立修正至 {meta.Name}（共更新 {changedCells} 格，可按 Ctrl+Z 復原）";
         StatusMessage = SteadyStatusBanner;
     }
@@ -2703,16 +2832,21 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     {
         var validNames = new HashSet<string>(a2lEntries.Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
         var unitMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var decMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in a2lEntries)
         {
             if (IsValidUnit(e.Unit))
                 unitMap[e.Name] = e.Unit.Trim();
+            if (e.DefaultDecimalPlaces.HasValue)
+                decMap[e.Name] = e.DefaultDecimalPlaces.Value;
         }
 
         foreach (var ch in DaqChannels)
         {
             if (!IsValidUnit(ch.Unit) && unitMap.TryGetValue(ch.Name, out string? u))
                 ch.Unit = u;
+            if (decMap.TryGetValue(ch.Name, out int dec))
+                ch.DefaultDecimalPlaces = dec;
 
             bool isExternalHw = ch.DeviceName.Contains("ES", StringComparison.OrdinalIgnoreCase) ||
                                 ch.Name.Contains("AFR", StringComparison.OrdinalIgnoreCase);

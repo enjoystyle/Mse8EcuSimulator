@@ -43,6 +43,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        SizeChanged += OnWorkspaceSizeChanged;
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -52,6 +53,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartPointReceived -= OnChartPointReceived;
             _vm.ChartCleared -= OnChartCleared;
             _vm.MapDataUpdated -= OnMapDataUpdated;
+            _vm.LayoutResetRequested -= OnLayoutResetRequested;
             _vm.PropertyChanged -= OnVmPropertyChanged;
         }
 
@@ -61,6 +63,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartPointReceived += OnChartPointReceived;
             _vm.ChartCleared += OnChartCleared;
             _vm.MapDataUpdated += OnMapDataUpdated;
+            _vm.LayoutResetRequested += OnLayoutResetRequested;
             _vm.PropertyChanged += OnVmPropertyChanged;
             _lastExpandedNavWidth = Math.Clamp(_vm.NavPanelWidth > 0 ? _vm.NavPanelWidth : 165.0, 130.0, 320.0);
             _expandedMonitorHeight = _vm.MonitorPanelExpandedHeight > 0
@@ -73,6 +76,49 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             ApplyNavPanelLayout();
             ApplyMonitorPanelLayout();
         }
+    }
+
+    private void OnLayoutResetRequested()
+    {
+        _lastExpandedNavWidth = 165.0;
+        _expandedMonitorHeight = DefaultExpandedMonitorHeight;
+        _collapsedMonitorHeight = DefaultCollapsedMonitorHeight;
+        if (_isScopePanelExpanded)
+            OnToggleScopePanelClick(this, new RoutedEventArgs());
+        ApplyNavPanelLayout();
+        ApplyMonitorPanelLayout();
+    }
+
+    private void OnWorkspaceSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_vm == null || _isUpdatingMonitorLayout || ActualHeight <= 0) return;
+        double minH = _vm.IsMonitorExpanded ? MinExpandedMonitorHeight : MinCollapsedMonitorHeight;
+        double maxAllowed = ComputeMaxAllowedMonitorHeight(minH);
+        if (MonitorRow.ActualHeight > maxAllowed)
+        {
+            _isUpdatingMonitorLayout = true;
+            try
+            {
+                MonitorRow.Height = new GridLength(maxAllowed);
+                if (_vm.IsMonitorExpanded)
+                    _expandedMonitorHeight = maxAllowed;
+                else
+                    _collapsedMonitorHeight = maxAllowed;
+            }
+            finally
+            {
+                _isUpdatingMonitorLayout = false;
+            }
+            UpdateKpiFontSizes();
+        }
+    }
+
+    private double ComputeMaxAllowedMonitorHeight(double minHeight)
+    {
+        if (ActualHeight <= 0) return 540.0;
+        double byRatio = ActualHeight * 0.58;
+        double byWorkspace = ActualHeight - MinWorkspaceHeight - 40.0;
+        return Math.Max(minHeight, Math.Min(byRatio, byWorkspace));
     }
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -139,9 +185,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
                     _vm.MonitorPanelCollapsedHeight = _collapsedMonitorHeight;
                 }
 
-                double maxAllowed = ActualHeight > 0
-                    ? Math.Max(MinExpandedMonitorHeight, ActualHeight - MinWorkspaceHeight - 40.0)
-                    : 900.0;
+                double maxAllowed = ComputeMaxAllowedMonitorHeight(MinExpandedMonitorHeight);
                 double target = Math.Clamp(
                     _expandedMonitorHeight > 0 ? _expandedMonitorHeight : DefaultExpandedMonitorHeight,
                     MinExpandedMonitorHeight,
@@ -165,9 +209,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
                     _vm.MonitorPanelExpandedHeight = _expandedMonitorHeight;
                 }
 
-                double maxAllowed = ActualHeight > 0
-                    ? Math.Max(MinCollapsedMonitorHeight, ActualHeight - MinWorkspaceHeight - 40.0)
-                    : 600.0;
+                double maxAllowed = ComputeMaxAllowedMonitorHeight(MinCollapsedMonitorHeight);
                 double target = Math.Clamp(
                     _collapsedMonitorHeight > 0 ? _collapsedMonitorHeight : DefaultCollapsedMonitorHeight,
                     MinCollapsedMonitorHeight,
@@ -197,22 +239,53 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         {
             if (_vm.IsMonitorExpanded)
             {
-                double h = Math.Clamp(MonitorRow.ActualHeight, MinExpandedMonitorHeight, 900.0);
+                double maxAllowed = ComputeMaxAllowedMonitorHeight(MinExpandedMonitorHeight);
+                double h = Math.Clamp(MonitorRow.ActualHeight, MinExpandedMonitorHeight, maxAllowed);
+                MonitorRow.Height = new GridLength(h);
                 _expandedMonitorHeight = h;
                 _vm.MonitorPanelExpandedHeight = h;
             }
             else
             {
-                double h = Math.Clamp(MonitorRow.ActualHeight, MinCollapsedMonitorHeight, 600.0);
+                double maxAllowed = ComputeMaxAllowedMonitorHeight(MinCollapsedMonitorHeight);
+                double h = Math.Clamp(MonitorRow.ActualHeight, MinCollapsedMonitorHeight, maxAllowed);
+                MonitorRow.Height = new GridLength(h);
                 _collapsedMonitorHeight = h;
                 _vm.MonitorPanelCollapsedHeight = h;
             }
+            _vm.MarkLayoutDirty();
         }
         finally
         {
             _isUpdatingMonitorLayout = false;
         }
         UpdateKpiFontSizes();
+    }
+
+    private void OnMonitorSplitterDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (_vm == null) return;
+        if (_vm.IsMonitorExpanded)
+        {
+            _expandedMonitorHeight = DefaultExpandedMonitorHeight;
+            _vm.MonitorPanelExpandedHeight = DefaultExpandedMonitorHeight;
+            _vm.StatusMessage = $"已恢復監控格展開預設高度 ({DefaultExpandedMonitorHeight:F0}px)";
+        }
+        else
+        {
+            _collapsedMonitorHeight = DefaultCollapsedMonitorHeight;
+            _vm.MonitorPanelCollapsedHeight = DefaultCollapsedMonitorHeight;
+            _vm.StatusMessage = $"已恢復監控格精簡預設高度 ({DefaultCollapsedMonitorHeight:F0}px)";
+        }
+        ApplyMonitorPanelLayout();
+        _vm.MarkLayoutDirty();
+        e.Handled = true;
+    }
+
+    private void OnResetWorkspaceLayoutClick(object sender, RoutedEventArgs e)
+    {
+        MonitorGridPopup.IsOpen = false;
+        _vm?.ResetWorkspaceLayoutCommand.Execute(null);
     }
 
     private void OnMonitorCardsHostSizeChanged(object sender, SizeChangedEventArgs e)
@@ -295,6 +368,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             double width = Math.Clamp(NavPaneCol.ActualWidth, 130.0, 320.0);
             _lastExpandedNavWidth = width;
             _vm.NavPanelWidth = width;
+            _vm.MarkLayoutDirty();
         }
         finally
         {
@@ -718,7 +792,21 @@ public partial class IncaCalibrationWorkspaceView : UserControl
     private void OnKpiCardDisableClick(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem { DataContext: KpiSlotViewModel slot })
+        {
             slot.SelectedChannelName = KpiSlotViewModel.NoneChannelId;
+            _vm?.MarkLayoutDirty();
+        }
+    }
+
+    private void OnKpiCardDecimalPlacesClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { DataContext: KpiSlotViewModel slot } mi) return;
+        string tag = mi.Tag?.ToString() ?? "AUTO";
+        if (string.Equals(tag, "AUTO", StringComparison.OrdinalIgnoreCase))
+            slot.DecimalPlacesOverride = null;
+        else if (int.TryParse(tag, out int dec))
+            slot.DecimalPlacesOverride = Math.Clamp(dec, 0, 4);
+        _vm?.MarkLayoutDirty();
     }
 
     private void OnEditChannelDescriptionClick(object sender, RoutedEventArgs e)

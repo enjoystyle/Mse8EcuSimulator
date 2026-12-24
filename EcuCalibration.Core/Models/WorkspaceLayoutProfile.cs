@@ -13,6 +13,7 @@ public sealed class KpiSlotProfile
     public string LowWarnColorTag { get; set; } = "#DBEAFE|#1D4ED8";
     public double? LowAlarmLimit { get; set; }
     public string LowAlarmColorTag { get; set; } = "#F3E8FF|#6D28D9";
+    public int? DecimalPlacesOverride { get; set; }
 }
 
 public sealed class ChartChannelProfile

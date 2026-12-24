@@ -27,6 +27,15 @@
                 <Border.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="⚙ 設定上下限與警示顏色..." Click="OnKpiCardAlertSettingClick"/>
+                        <MenuItem Header="🔢 小數點位數">
+                            <MenuItem Header="自動 (依來源)" IsCheckable="True" IsChecked="{Binding IsDecimalAuto, Mode=OneWay}" Tag="AUTO" Click="OnKpiCardDecimalPlacesClick"/>
+                            <Separator/>
+                            <MenuItem Header="0 位" IsCheckable="True" IsChecked="{Binding IsDecimal0, Mode=OneWay}" Tag="0" Click="OnKpiCardDecimalPlacesClick"/>
+                            <MenuItem Header="1 位" IsCheckable="True" IsChecked="{Binding IsDecimal1, Mode=OneWay}" Tag="1" Click="OnKpiCardDecimalPlacesClick"/>
+                            <MenuItem Header="2 位" IsCheckable="True" IsChecked="{Binding IsDecimal2, Mode=OneWay}" Tag="2" Click="OnKpiCardDecimalPlacesClick"/>
+                            <MenuItem Header="3 位" IsCheckable="True" IsChecked="{Binding IsDecimal3, Mode=OneWay}" Tag="3" Click="OnKpiCardDecimalPlacesClick"/>
+                            <MenuItem Header="4 位" IsCheckable="True" IsChecked="{Binding IsDecimal4, Mode=OneWay}" Tag="4" Click="OnKpiCardDecimalPlacesClick"/>
+                        </MenuItem>
                         <MenuItem Header="🚫 設為（不使用）" Click="OnKpiCardDisableClick"/>
                     </ContextMenu>
                 </Border.ContextMenu>
@@ -177,6 +186,7 @@
                                        FontSize="{Binding DataContext.KpiValueFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                        FontWeight="Bold"
                                        FontFamily="Consolas"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="{Binding ValueForeground}"
                                        VerticalAlignment="Bottom"
                                        TextTrimming="CharacterEllipsis"/>
@@ -184,6 +194,7 @@
                                        FontSize="{Binding DataContext.KpiUnitFontSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                        FontWeight="SemiBold"
                                        FontFamily="Consolas"
+                                       Typography.NumeralAlignment="Tabular"
                                        Foreground="#475569"
                                        VerticalAlignment="Bottom"
                                        Margin="4,0,0,2"/>
@@ -320,6 +331,14 @@
                                       Foreground="#1E293B"
                                       Margin="0,0,0,2"
                                       ToolTip="開啟後，單位含 0/1 或 B_ 開頭旗標值為 1 時顯示低飽和度底色（不影響右鍵數值警戒）"/>
+                            <Separator Margin="0,5,0,5" Background="#CBD5E1"/>
+                            <Button Content="↺ 重置版面配置"
+                                    Click="OnResetWorkspaceLayoutClick"
+                                    Padding="6,3"
+                                    FontSize="11"
+                                    Background="#F1F5F9"
+                                    BorderBrush="#CBD5E1"
+                                    ToolTip="將監控格規格、比例與顯示開關恢復預設值（不影響連線與已記錄點位）"/>
                         </StackPanel>
                     </Border>
                 </Popup>
@@ -359,8 +378,9 @@
                       ResizeBehavior="PreviousAndNext"
                       Cursor="SizeNS"
                       Margin="0,0,0,2"
-                      ToolTip="拖曳調整上方監控格與下方工作區高度比例"
-                      DragCompleted="OnMonitorSplitterDragCompleted">
+                      ToolTip="拖曳調整上方監控格與下方工作區高度比例（雙擊恢復預設高度）"
+                      DragCompleted="OnMonitorSplitterDragCompleted"
+                      MouseDoubleClick="OnMonitorSplitterDoubleClick">
             <GridSplitter.Style>
                 <Style TargetType="GridSplitter">
                     <Setter Property="Background" Value="#E2E8F0"/>
@@ -414,7 +434,7 @@
                             </ScrollViewer.Style>
                             <StackPanel Margin="4,6,4,6">
                                 <TextBlock Text="基礎與比對" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" Margin="4,0,0,3"/>
-                                <Button Content="MAP / Scalar 標定" Command="{Binding SelectNavTabCommand}" CommandParameter="0" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                <Button Content="{Binding NavMapLabel}" Command="{Binding SelectNavTabCommand}" CommandParameter="0" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
                                     <Button.Style>
                                         <Style TargetType="Button">
                                             <Setter Property="Background" Value="Transparent"/>
@@ -429,7 +449,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="Diff 版本比對" Command="{Binding SelectNavTabCommand}" CommandParameter="1" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                <Button Content="{Binding NavDiffLabel}" Command="{Binding SelectNavTabCommand}" CommandParameter="1" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
                                     <Button.Style>
                                         <Style TargetType="Button">
                                             <Setter Property="Background" Value="Transparent"/>
@@ -462,7 +482,7 @@
 
                                 <Separator Margin="2,0,2,6" Background="#CBD5E1"/>
                                 <TextBlock Text="自動標定工具" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" Margin="4,0,0,3"/>
-                                <Button Content="自動基礎油量標定" Command="{Binding SelectNavTabCommand}" CommandParameter="3" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                <Button Content="{Binding NavAutoFuelLabel}" Command="{Binding SelectNavTabCommand}" CommandParameter="3" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
                                     <Button.Style>
                                         <Style TargetType="Button">
                                             <Setter Property="Background" Value="Transparent"/>
@@ -477,7 +497,7 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
-                                <Button Content="定速多點標定" Command="{Binding SelectNavTabCommand}" CommandParameter="4" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                <Button Content="{Binding NavSteadyLabel}" Command="{Binding SelectNavTabCommand}" CommandParameter="4" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
                                     <Button.Style>
                                         <Style TargetType="Button">
                                             <Setter Property="Background" Value="Transparent"/>
@@ -894,9 +914,9 @@
                             <StackPanel>
                                 <DockPanel>
                                     <TextBlock Text="{Binding AutoFuelProgressText}" DockPanel.Dock="Right" FontWeight="Bold" Foreground="#15803D" FontSize="11.5" Margin="8,0,0,0"/>
-                                    <TextBlock Text="{Binding AutoFuelStatusBanner}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding AutoFuelStatusBanner}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
                                 </DockPanel>
-                                <TextBlock Text="{Binding AutoFuelLiveReadout}" FontFamily="Consolas" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding AutoFuelLiveReadout}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontSize="11.5" Foreground="#1E293B" Margin="0,2,0,0"/>
                                 <TextBlock Text="{Binding AutoFuelActiveSourceText}" FontSize="11" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,1,0,0">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
@@ -1227,8 +1247,8 @@
                         <!-- 0. 狀態與即時數值列 -->
                         <Border Grid.Row="0" Background="#FEF3C7" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="4" Padding="7,4" Margin="0,0,0,5">
                             <StackPanel>
-                                <TextBlock Text="{Binding SteadyStatusBanner}" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
-                                <TextBlock Text="{Binding SteadyLiveReadout}" FontFamily="Consolas" FontSize="11" Foreground="#1E293B" Margin="0,2,0,0"/>
+                                <TextBlock Text="{Binding SteadyStatusBanner}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="11.5" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding SteadyLiveReadout}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontSize="11" Foreground="#1E293B" Margin="0,2,0,0"/>
                                 <TextBlock Text="{Binding SteadyActiveSourceText}" FontSize="11" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,1,0,0">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">

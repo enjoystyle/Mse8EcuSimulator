@@ -151,4 +151,52 @@ public sealed class WorkspaceLayoutProfile
     public bool IsNavCollapsed { get; set; } = false;
     public double NavPanelWidth { get; set; } = 165.0;
     public string SelectedNavKey { get; set; } = "MAP / Scalar 標定";
+
+    // 9. 定速取值設定（僅記錄目前選擇的清單名稱，清單本體獨立存於 SamplingLists\*.json）
+    public string? SelectedSamplingListName { get; set; }
+    public string SamplingXChannel { get; set; } = string.Empty;
+    public string SamplingYChannel { get; set; } = string.Empty;
+    public double SamplingXTol { get; set; } = 80.0;
+    public int SamplingXTolModeIndex { get; set; } = 0;
+    public double SamplingYTol { get; set; } = 2.0;
+    public int SamplingYTolModeIndex { get; set; } = 0;
+    public string SamplingTempChannel { get; set; } = string.Empty;
+    public double SamplingMinTempC { get; set; } = 65.0;
+    public string SamplingFuelCutChannel { get; set; } = string.Empty;
+    public double SamplingReadySec { get; set; } = 2.0;
+    public double SamplingRunSec { get; set; } = 3.0;
+    public int SamplingMaxRepeatsPerCondition { get; set; } = 1;
+    public int SamplingModeIndex { get; set; } = 0;
+    public bool? EnableSamplingTempCheck { get; set; }
+    public bool? EnableSamplingXCheck { get; set; }
+    public bool? EnableSamplingYCheck { get; set; }
+    public bool? EnableSamplingFuelCutCheck { get; set; }
+    public int? SamplingFuelCutExpectedIndex { get; set; }
+    public bool? EnableSamplingSpeedCheck { get; set; }
+    public string SamplingSpeedChannel { get; set; } = string.Empty;
+    public double? SamplingSpeedTol { get; set; }
+    public int? SamplingSpeedTolModeIndex { get; set; }
+    public bool? EnableSamplingCustomFlagCheck { get; set; }
+    public string SamplingCustomFlagChannel { get; set; } = string.Empty;
+    public int? SamplingCustomFlagExpectedIndex { get; set; }
+    public bool? EnableSamplingCustomFlag2Check { get; set; }
+    public string SamplingCustomFlag2Channel { get; set; } = string.Empty;
+    public int? SamplingCustomFlag2ExpectedIndex { get; set; }
+    public bool? EnableSamplingCustomNumericCheck { get; set; }
+    public string SamplingCustomNumericChannel { get; set; } = string.Empty;
+    public int? SamplingCustomNumericOpIndex { get; set; }
+    public double? SamplingCustomNumericTarget { get; set; }
+    public bool? EnableSamplingCustomNumeric2Check { get; set; }
+    public string SamplingCustomNumeric2Channel { get; set; } = string.Empty;
+    public int? SamplingCustomNumeric2OpIndex { get; set; }
+    public double? SamplingCustomNumeric2Target { get; set; }
+
+    // 9.1 通用動態穩定條件清單與獨立工況點座標（相容舊版 JSON）
+    public List<Mse8EcuSimulator.Services.SamplingConditionProfile>? SamplingConditions { get; set; }
+    public string? SamplingPointVarA { get; set; }
+    public double? SamplingPointTolA { get; set; }
+    public int? SamplingPointTolModeAIndex { get; set; }
+    public string? SamplingPointVarB { get; set; }
+    public double? SamplingPointTolB { get; set; }
+    public int? SamplingPointTolModeBIndex { get; set; }
 }

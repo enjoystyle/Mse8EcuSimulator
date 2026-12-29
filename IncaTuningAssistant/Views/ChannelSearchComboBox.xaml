@@ -1,0 +1,95 @@
+<UserControl x:Class="Mse8EcuSimulator.Views.ChannelSearchComboBox"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="RootControl"
+             VerticalAlignment="Center">
+    <Grid>
+        <ToggleButton x:Name="DropdownToggle"
+                      Focusable="True"
+                      Background="#FFFFFF"
+                      BorderBrush="#CBD5E1"
+                      BorderThickness="1"
+                      HorizontalContentAlignment="Stretch"
+                      VerticalContentAlignment="Center"
+                      Padding="5,2"
+                      Click="OnDropdownToggleClick">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="14"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="SelectedLabelText"
+                           Grid.Column="0"
+                           Text="（請選擇變數）"
+                           FontFamily="Consolas"
+                           FontSize="11"
+                           Foreground="#0F172A"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"/>
+                <Path Grid.Column="1"
+                      Data="M 0 0 L 4 4 L 8 0 Z"
+                      Fill="#475569"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center"/>
+            </Grid>
+        </ToggleButton>
+
+        <Popup x:Name="SearchPopup"
+               PlacementTarget="{Binding ElementName=DropdownToggle}"
+               Placement="Bottom"
+               StaysOpen="False"
+               AllowsTransparency="True"
+               PopupAnimation="None"
+               Opened="OnPopupOpened"
+               Closed="OnPopupClosed">
+            <Border MinWidth="320"
+                    MaxWidth="480"
+                    Background="#FFFFFF"
+                    BorderBrush="#3B82F6"
+                    BorderThickness="1.5"
+                    CornerRadius="3"
+                    Padding="5">
+                <DockPanel>
+                    <Border DockPanel.Dock="Top"
+                            Background="#EFF6FF"
+                            CornerRadius="3"
+                            Padding="3"
+                            Margin="0,0,0,4">
+                        <TextBox x:Name="SearchBox"
+                                 FontFamily="Consolas"
+                                 FontSize="11"
+                                 Padding="4,2"
+                                 TextChanged="OnSearchBoxTextChanged"
+                                 PreviewKeyDown="OnSearchBoxPreviewKeyDown"
+                                 ToolTip="輸入關鍵字或 * 萬用字元（如 *nmot*、B_*、tmot）；按 Enter 選取第一筆"/>
+                    </Border>
+                    <TextBlock x:Name="TruncateHintText"
+                               DockPanel.Dock="Bottom"
+                               FontSize="10"
+                               Foreground="#64748B"
+                               Margin="2,3,2,0"
+                               Visibility="Collapsed"
+                               Text="僅顯示前 100 筆，請輸入關鍵字或 * 縮小範圍"/>
+                    <ListBox x:Name="ResultsListBox"
+                             MaxHeight="260"
+                             BorderBrush="#E2E8F0"
+                             BorderThickness="1"
+                             FontSize="11"
+                             ScrollViewer.CanContentScroll="True"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             VirtualizingStackPanel.IsVirtualizing="True"
+                             VirtualizingStackPanel.VirtualizationMode="Recycling"
+                             DisplayMemberPath="FullDisplayLabel"
+                             PreviewMouseLeftButtonUp="OnResultsListMouseUp"
+                             PreviewKeyDown="OnResultsListKeyDown">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel IsVirtualizing="True" VirtualizationMode="Recycling"/>
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+        </Popup>
+    </Grid>
+</UserControl>

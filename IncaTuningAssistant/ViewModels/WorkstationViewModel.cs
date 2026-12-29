@@ -1680,6 +1680,55 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         UpdateRunStateBadgeFromStatus(_incaTarget.GetIncaLiveStatus());
     }
 
+    private void ProcessSteadySamplingTick(Func<string?, double?> tryReadChannel)
+    {
+        DateTime nowUtc = DateTime.UtcNow;
+        double dtSec = _lastSamplingTickUtc == DateTime.MinValue
+            ? 0.1
+            : Math.Clamp((nowUtc - _lastSamplingTickUtc).TotalSeconds, 0.02, 0.5);
+        _lastSamplingTickUtc = nowUtc;
+
+        double? ptA = !string.IsNullOrWhiteSpace(SamplingPointVarA) ? tryReadChannel(SamplingPointVarA) : null;
+        double? ptB = !string.IsNullOrWhiteSpace(SamplingPointVarB) ? tryReadChannel(SamplingPointVarB) : null;
+        int activeCount = EnabledSamplingConditionCount;
+
+        SamplingLiveReadout =
+            $"工況點 A({(string.IsNullOrWhiteSpace(SamplingPointVarA) ? "—" : SamplingPointVarA)})={(ptA.HasValue ? ptA.Value.ToString("F2") : "—")} | " +
+            $"B({(string.IsNullOrWhiteSpace(SamplingPointVarB) ? "—" : SamplingPointVarB)})={(ptB.HasValue ? ptB.Value.ToString("F2") : "—")} | " +
+            $"啟用條件={activeCount}";
+
+        if (!IsSamplingEnabled) return;
+
+        var cfg = new SteadySamplingConfig(
+            SamplingReadySec,
+            SamplingRunSec,
+            Math.Max(1, SamplingMaxRepeatsPerCondition),
+            SamplingPointVarA,
+            SamplingPointTolA,
+            (AxisToleranceMode)SamplingPointTolModeAIndex,
+            SamplingPointVarB,
+            SamplingPointTolB,
+            (AxisToleranceMode)SamplingPointTolModeBIndex);
+
+        SamplingEngine.Tick(
+            dtSec,
+            SamplingConditions,
+            CurrentSamplingVariables,
+            tryReadChannel,
+            SelectedSamplingListName,
+            cfg,
+            _samplingSeqCounter + 1,
+            out SteadySamplingRecord? completed);
+
+        SyncSamplingUiFromEngine();
+        if (completed != null)
+        {
+            _samplingSeqCounter = completed.Sequence;
+            AppendCompletedSamplingRecord(completed);
+            StatusMessage = $"✅ 定速取值完成 #{completed.Sequence}（{completed.ModeLabel}，{completed.SampleCount} 筆平均，清單：{completed.ListName}）";
+        }
+    }
+
     private void UpdateRunStateBadgeFromStatus((bool IsEcuConnected, bool IsMeasuring, bool IsRecording, string StatusSummary) status)
     {
         var (ecuOk, isStart, isRec, summary) = status;
@@ -1921,11 +1970,19 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             MessageBox.Show(res.msg, "停止 INCA 量測 (F9)", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
+    private DateTime _lastSamplingTickUtc = DateTime.MinValue;
+    private int _samplingSeqCounter;
+
     [RelayCommand]
     private void StopMonitorSafely()
     {
         _incaTarget.IsMonitoring = false;
         ClearSteadyLiveHitCell();
+        if (IsSamplingEnabled)
+        {
+            SamplingEngine.StopCurrentCycle();
+            SyncSamplingUiFromEngine();
+        }
         IsKrkteSampling = false;
         KrkteAdvisor.IsSampling = false;
 
@@ -2217,6 +2274,24 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 }
                 if (UseExternalAfrMode && !string.IsNullOrWhiteSpace(ExternalAfrChannelName))
                     activePollNames.Add(ExternalAfrChannelName);
+                if (IsSamplingEnabled || SelectedWorkspaceTabIndex == 5)
+                {
+                    foreach (string? chName in new[] { SamplingPointVarA, SamplingPointVarB, "tmot" })
+                    {
+                        if (!string.IsNullOrWhiteSpace(chName))
+                            activePollNames.Add(chName.Trim());
+                    }
+                    foreach (var cond in SamplingConditions)
+                    {
+                        if (cond.Enabled && !string.IsNullOrWhiteSpace(cond.VariableName))
+                            activePollNames.Add(cond.VariableName.Trim());
+                    }
+                    foreach (string v in CurrentSamplingVariables)
+                    {
+                        if (!string.IsNullOrWhiteSpace(v))
+                            activePollNames.Add(v.Trim());
+                    }
+                }
             }
 
             pollSignalCount = activePollNames.Count;
@@ -2520,6 +2595,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             if (IsAutoSteadyDetecting || SelectedWorkspaceTabIndex == 4)
             {
                 ProcessSteadyCalibratorTick(TryReadChannel);
+            }
+
+            if (IsSamplingEnabled || SelectedWorkspaceTabIndex == 5)
+            {
+                ProcessSteadySamplingTick(TryReadChannel);
             }
 
             var snap = SimulationSnapshot.FromState(_incaLiveState);

@@ -283,11 +283,17 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
     private bool _isLayoutConfigDirty;
 
-    public bool HasUnsavedChanges => IsCalibrationMapDirty || IsAutoFuelDirty || IsSteadyDirty || IsLayoutConfigDirty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NavSamplingLabel))]
+    [NotifyPropertyChangedFor(nameof(HasUnsavedChanges))]
+    private bool _isSamplingDirty;
+
+    public bool HasUnsavedChanges => IsCalibrationMapDirty || IsAutoFuelDirty || IsSteadyDirty || IsSamplingDirty || IsLayoutConfigDirty;
     public string NavMapLabel => IsCalibrationMapDirty ? "MAP / Scalar 標定 *" : "MAP / Scalar 標定";
     public string NavDiffLabel => IsCalibrationMapDirty ? "Diff 版本比對 *" : "Diff 版本比對";
     public string NavAutoFuelLabel => IsAutoFuelDirty ? "自動基礎油量標定 *" : "自動基礎油量標定";
     public string NavSteadyLabel => IsSteadyDirty ? "定速多點標定 *" : "定速多點標定";
+    public string NavSamplingLabel => IsSamplingDirty ? "定速取值 *" : "定速取值";
 
     public event Action? LayoutResetRequested;
     private bool _isLoadingProfile;
@@ -300,10 +306,11 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     public string GetUnsavedChangesSummary()
     {
-        var parts = new List<string>(4);
+        var parts = new List<string>(5);
         if (IsCalibrationMapDirty) parts.Add("MAP / Scalar 標定變更");
         if (IsAutoFuelDirty) parts.Add("自動基礎油量標定紀錄");
         if (IsSteadyDirty) parts.Add("定速多點標定變更");
+        if (IsSamplingDirty) parts.Add("定速取值紀錄");
         if (IsLayoutConfigDirty) parts.Add("版面配置變更");
         return string.Join("、", parts);
     }
@@ -656,8 +663,432 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         "Diff 版本比對",
         "燃油/噴射變更修正",
         "自動基礎油量標定",
-        "定速多點標定"
+        "定速多點標定",
+        "定速取值"
     };
+
+    // =========================================================================
+    // 定速取值（獨立狀態機與自訂取值清單 SamplingLists\*.json）
+    // =========================================================================
+    public SteadySamplingEngine SamplingEngine { get; } = new();
+    public ObservableCollection<SteadySamplingRecord> SamplingRecords { get; } = new();
+    [ObservableProperty] private DataView? _samplingRecordsView;
+    [ObservableProperty] private int _selectedSamplingRowIndex = -1;
+
+    public ObservableCollection<string> AvailableSamplingLists { get; } = new();
+    public ObservableCollection<string> CurrentSamplingVariables { get; } = new();
+    [ObservableProperty] private string _selectedSamplingListName = string.Empty;
+    private bool _isSwitchingSamplingList;
+
+    public string SamplingListSummaryText =>
+        CurrentSamplingVariables.Count > 0 ? $"({CurrentSamplingVariables.Count} 個變數)" : "(空白清單)";
+
+    public ObservableCollection<SamplingConditionItem> SamplingConditions { get; } = new();
+
+    public int EnabledSamplingConditionCount => SamplingConditions.Count(c => c.Enabled);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingSettingsSummary))]
+    private double _samplingReadySec = 2.0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingSettingsSummary))]
+    private double _samplingRunSec = 3.0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingSettingsSummary))]
+    private int _samplingMaxRepeatsPerCondition = 1;
+
+    // 獨立工況點座標判定（與上方穩定條件清單解耦）
+    [ObservableProperty] private string _samplingPointVarA = "nmot_w";
+    [ObservableProperty] private double _samplingPointTolA = 50.0;
+    [ObservableProperty] private int _samplingPointTolModeAIndex = 0; // 0=數值, 1=%
+    [ObservableProperty] private string _samplingPointVarB = "wdkba_w";
+    [ObservableProperty] private double _samplingPointTolB = 2.0;
+    [ObservableProperty] private int _samplingPointTolModeBIndex = 1; // 0=數值, 1=%
+
+    public string SamplingSettingsSummary =>
+        $"已啟用 {EnabledSamplingConditionCount} 項條件｜穩定 {SamplingReadySec:G4}s｜取值 {SamplingRunSec:G4}s｜同點上限 {Math.Max(1, SamplingMaxRepeatsPerCondition)} 次";
+
+    private void InitDefaultSamplingConditions()
+    {
+        SamplingConditions.CollectionChanged -= OnSamplingConditionsCollectionChanged;
+        SamplingConditions.CollectionChanged += OnSamplingConditionsCollectionChanged;
+        ReplaceSamplingConditions(SamplingConditionItem.CreateDefaults());
+    }
+
+    private void ReplaceSamplingConditions(IEnumerable<SamplingConditionItem> items)
+    {
+        foreach (var old in SamplingConditions)
+            old.PropertyChanged -= OnSamplingConditionItemPropertyChanged;
+        SamplingConditions.Clear();
+        foreach (var item in items)
+        {
+            item.PropertyChanged += OnSamplingConditionItemPropertyChanged;
+            SamplingConditions.Add(item);
+        }
+        OnPropertyChanged(nameof(EnabledSamplingConditionCount));
+        OnPropertyChanged(nameof(SamplingSettingsSummary));
+    }
+
+    private void OnSamplingConditionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems != null)
+        {
+            foreach (var obj in e.OldItems)
+                if (obj is SamplingConditionItem oldItem)
+                    oldItem.PropertyChanged -= OnSamplingConditionItemPropertyChanged;
+        }
+        if (e.NewItems != null)
+        {
+            foreach (var obj in e.NewItems)
+                if (obj is SamplingConditionItem newItem)
+                    newItem.PropertyChanged += OnSamplingConditionItemPropertyChanged;
+        }
+        OnPropertyChanged(nameof(EnabledSamplingConditionCount));
+        OnPropertyChanged(nameof(SamplingSettingsSummary));
+        MarkLayoutDirty();
+    }
+
+    private void OnSamplingConditionItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(SamplingConditionItem.Enabled))
+        {
+            OnPropertyChanged(nameof(EnabledSamplingConditionCount));
+            OnPropertyChanged(nameof(SamplingSettingsSummary));
+        }
+        MarkLayoutDirty();
+    }
+
+    [RelayCommand]
+    private void AddNumericSamplingCondition()
+    {
+        SamplingConditions.Add(new SamplingConditionItem
+        {
+            Enabled = true,
+            Type = SamplingConditionType.Numeric,
+            VariableName = string.Empty,
+            Operator = NumericCompareOperator.PlusMinus,
+            Value = 1.0,
+            ToleranceUnit = AxisToleranceMode.Absolute
+        });
+    }
+
+    [RelayCommand]
+    private void AddFlagSamplingCondition()
+    {
+        SamplingConditions.Add(new SamplingConditionItem
+        {
+            Enabled = true,
+            Type = SamplingConditionType.Flag,
+            VariableName = string.Empty,
+            ExpectedFlagTrue = false
+        });
+    }
+
+    [RelayCommand]
+    private void RemoveSamplingCondition(SamplingConditionItem? item)
+    {
+        if (item == null) return;
+        SamplingConditions.Remove(item);
+    }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanTriggerManualSampling))]
+    [NotifyPropertyChangedFor(nameof(SamplingOnOffButtonText))]
+    private bool _isSamplingEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSamplingManualMode))]
+    [NotifyPropertyChangedFor(nameof(CanTriggerManualSampling))]
+    private int _samplingModeIndex = 0;
+
+    public bool IsSamplingManualMode => SamplingModeIndex == 0;
+    public bool CanTriggerManualSampling => IsSamplingEnabled && SamplingModeIndex == 0;
+    public string SamplingOnOffButtonText => IsSamplingEnabled ? "● 定速取值：ON" : "○ 定速取值：OFF";
+
+    [ObservableProperty] private string _samplingStateLabel = "OFF";
+    [ObservableProperty] private string _samplingStateBg = "#E2E8F0";
+    [ObservableProperty] private string _samplingStateFg = "#475569";
+    [ObservableProperty] private string _samplingCountdownText = "0.0 / 0.0 s";
+    [ObservableProperty] private double _samplingProgressPct;
+    [ObservableProperty] private string _samplingStatusBanner = "待機中（定速取值 OFF）";
+    [ObservableProperty] private string _samplingLiveReadout = "X=— | Y=— | 水溫=— | 斷油=—";
+
+    partial void OnIsSamplingEnabledChanged(bool value)
+    {
+        if (value && EnabledSamplingConditionCount == 0)
+        {
+            StatusMessage = "⚠️ 至少需勾選 1 項穩定條件才能啟用定速取值";
+            SamplingStatusBanner = "⚠️ 至少需勾選 1 項穩定條件";
+            IsSamplingEnabled = false;
+            return;
+        }
+        SamplingEngine.SetEnabled(value, SamplingModeIndex == 1 ? SteadySamplingMode.Auto : SteadySamplingMode.Manual);
+        SyncSamplingUiFromEngine();
+    }
+
+    partial void OnSamplingModeIndexChanged(int value)
+    {
+        if (value == 1 && IsSamplingEnabled && EnabledSamplingConditionCount == 0)
+        {
+            StatusMessage = "⚠️ 至少需勾選 1 項穩定條件才能切換至自動模式";
+            SamplingStatusBanner = "⚠️ 至少需勾選 1 項穩定條件";
+            SamplingModeIndex = 0;
+            return;
+        }
+        SamplingEngine.SetMode(value == 1 ? SteadySamplingMode.Auto : SteadySamplingMode.Manual);
+        SyncSamplingUiFromEngine();
+    }
+
+    partial void OnSelectedSamplingListNameChanged(string value)
+    {
+        if (_isSwitchingSamplingList || _isLoadingProfile) return;
+        LoadSamplingListByName(value, warnIfMissing: true);
+        MarkLayoutDirty();
+    }
+
+    public void RefreshAvailableSamplingLists()
+    {
+        _isSwitchingSamplingList = true;
+        try
+        {
+            string prev = SelectedSamplingListName;
+            var names = SamplingListStore.ListAvailableNames();
+            AvailableSamplingLists.Clear();
+            foreach (string n in names)
+                AvailableSamplingLists.Add(n);
+
+            if (!string.IsNullOrWhiteSpace(prev))
+            {
+                string? matched = names.FirstOrDefault(n => string.Equals(n, prev, StringComparison.OrdinalIgnoreCase));
+                SelectedSamplingListName = matched ?? string.Empty;
+            }
+        }
+        finally
+        {
+            _isSwitchingSamplingList = false;
+        }
+    }
+
+    public void LoadSamplingListByName(string? name, bool warnIfMissing)
+    {
+        _isSwitchingSamplingList = true;
+        try
+        {
+            CurrentSamplingVariables.Clear();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                SelectedSamplingListName = string.Empty;
+                OnPropertyChanged(nameof(SamplingListSummaryText));
+                return;
+            }
+
+            if (SamplingListStore.TryLoad(name, out var def, out string? err) && def != null)
+            {
+                foreach (string v in def.Variables)
+                    CurrentSamplingVariables.Add(v);
+                SelectedSamplingListName = SamplingListStore.SanitizeName(def.Name);
+            }
+            else
+            {
+                SelectedSamplingListName = string.Empty;
+                if (warnIfMissing)
+                    StatusMessage = $"⚠️ 找不到自訂取值清單「{name}」（{err ?? "檔案不存在"}），已自動退回空清單";
+            }
+            OnPropertyChanged(nameof(SamplingListSummaryText));
+            RebuildSamplingRecordsView();
+        }
+        finally
+        {
+            _isSwitchingSamplingList = false;
+        }
+    }
+
+    public void ApplyEditedSamplingList(string? listName, List<string> variables)
+    {
+        _isSwitchingSamplingList = true;
+        try
+        {
+            var names = SamplingListStore.ListAvailableNames();
+            AvailableSamplingLists.Clear();
+            foreach (string n in names)
+                AvailableSamplingLists.Add(n);
+
+            CurrentSamplingVariables.Clear();
+            foreach (string v in variables.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
+                CurrentSamplingVariables.Add(v);
+
+            string? matched = !string.IsNullOrWhiteSpace(listName)
+                ? names.FirstOrDefault(n => string.Equals(n, listName, StringComparison.OrdinalIgnoreCase))
+                : null;
+            SelectedSamplingListName = matched ?? string.Empty;
+            OnPropertyChanged(nameof(SamplingListSummaryText));
+            RebuildSamplingRecordsView();
+            MarkLayoutDirty();
+            StatusMessage = string.IsNullOrEmpty(SelectedSamplingListName)
+                ? $"已套用自訂取值清單（{CurrentSamplingVariables.Count} 個變數，未存檔）"
+                : $"已切換至取值清單「{SelectedSamplingListName}」（{CurrentSamplingVariables.Count} 個變數）";
+        }
+        finally
+        {
+            _isSwitchingSamplingList = false;
+        }
+    }
+
+    public void SyncSamplingUiFromEngine()
+    {
+        switch (SamplingEngine.State)
+        {
+            case SteadySamplingState.Monitor:
+                SamplingStateLabel = "MONITOR";
+                SamplingStateBg = "#DBEAFE";
+                SamplingStateFg = "#1D4ED8";
+                break;
+            case SteadySamplingState.Ready:
+                SamplingStateLabel = "READY";
+                SamplingStateBg = "#FEF3C7";
+                SamplingStateFg = "#B45309";
+                break;
+            case SteadySamplingState.Run:
+                SamplingStateLabel = "RUN";
+                SamplingStateBg = "#DCFCE7";
+                SamplingStateFg = "#166534";
+                break;
+            case SteadySamplingState.Finish:
+                SamplingStateLabel = SamplingEngine.IsConditionLimitReached ? "LIMIT" : "FINISH";
+                SamplingStateBg = SamplingEngine.IsConditionLimitReached ? "#FFEDD5" : "#E0E7FF";
+                SamplingStateFg = SamplingEngine.IsConditionLimitReached ? "#9A3412" : "#3730A3";
+                break;
+            default:
+                SamplingStateLabel = "OFF";
+                SamplingStateBg = "#E2E8F0";
+                SamplingStateFg = "#475569";
+                break;
+        }
+
+        SamplingCountdownText = $"{SamplingEngine.ElapsedInPhaseSec:F1} / {SamplingEngine.TargetPhaseSec:F1} s";
+        SamplingProgressPct = SamplingEngine.ProgressPct;
+        SamplingStatusBanner = SamplingEngine.StatusDetail;
+    }
+
+    public void AppendCompletedSamplingRecord(SteadySamplingRecord record)
+    {
+        SamplingRecords.Insert(0, record);
+        IsSamplingDirty = true;
+        RebuildSamplingRecordsView();
+    }
+
+    public void RebuildSamplingRecordsView()
+    {
+        var varCols = SteadySamplingExportHelper.CollectOrderedVariables(SamplingRecords, CurrentSamplingVariables);
+        var dt = new DataTable();
+        dt.Columns.Add("#", typeof(string));
+        dt.Columns.Add("時間", typeof(string));
+        dt.Columns.Add("模式", typeof(string));
+        dt.Columns.Add("X軸", typeof(string));
+        dt.Columns.Add("Y軸", typeof(string));
+        dt.Columns.Add("水溫", typeof(string));
+        dt.Columns.Add("樣本數", typeof(string));
+        for (int i = 0; i < varCols.Count; i++)
+            dt.Columns.Add(new DataColumn($"V{i}", typeof(string)) { Caption = varCols[i] });
+
+        foreach (var r in SamplingRecords)
+        {
+            var row = dt.NewRow();
+            row[0] = r.Sequence.ToString(CultureInfo.InvariantCulture);
+            row[1] = r.Timestamp;
+            row[2] = r.ModeLabel;
+            row[3] = r.XValue.ToString("F2", CultureInfo.InvariantCulture);
+            row[4] = r.YValue.ToString("F2", CultureInfo.InvariantCulture);
+            row[5] = r.CoolantTemp.HasValue ? r.CoolantTemp.Value.ToString("F1", CultureInfo.InvariantCulture) : "—";
+            row[6] = r.SampleCount.ToString(CultureInfo.InvariantCulture);
+            for (int i = 0; i < varCols.Count; i++)
+            {
+                row[7 + i] = r.Averages.TryGetValue(varCols[i], out double val)
+                    ? val.ToString("F4", CultureInfo.InvariantCulture)
+                    : "—";
+            }
+            dt.Rows.Add(row);
+        }
+
+        SamplingRecordsView = dt.DefaultView;
+    }
+
+    [RelayCommand]
+    private void ToggleSamplingEnabled() => IsSamplingEnabled = !IsSamplingEnabled;
+
+    [RelayCommand]
+    private void StartManualSamplingCycle()
+    {
+        if (!IsSamplingEnabled || SamplingModeIndex != 0) return;
+        if (EnabledSamplingConditionCount == 0)
+        {
+            StatusMessage = "⚠️ 至少需勾選 1 項穩定條件才能開始取值";
+            SamplingStatusBanner = "⚠️ 至少需勾選 1 項穩定條件";
+            return;
+        }
+        SamplingEngine.StartManualSingleCycle();
+        SyncSamplingUiFromEngine();
+    }
+
+    [RelayCommand]
+    private void StopSamplingCycle()
+    {
+        SamplingEngine.StopCurrentCycle();
+        SyncSamplingUiFromEngine();
+    }
+
+    [RelayCommand]
+    private void CopySamplingRecords()
+    {
+        if (SamplingRecords.Count == 0)
+        {
+            StatusMessage = "定速取值紀錄清單目前為空，無可複製內容。";
+            return;
+        }
+        Clipboard.SetText(SteadySamplingExportHelper.FormatAsTsv(SamplingRecords, CurrentSamplingVariables));
+        StatusMessage = $"已複製 {SamplingRecords.Count} 筆定速取值紀錄至剪貼簿（TSV 格式，可直接貼上 Excel）";
+    }
+
+    [RelayCommand]
+    private void ExportSamplingRecordsCsv()
+    {
+        if (SamplingRecords.Count == 0)
+        {
+            StatusMessage = "定速取值紀錄清單目前為空，無可匯出內容。";
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "匯出定速取值紀錄 (CSV)",
+            Filter = "CSV 檔案 (*.csv)|*.csv",
+            FileName = $"SteadySampling_{DateTime.Now:yyyyMMdd_HHmm}.csv"
+        };
+        if (dlg.ShowDialog() != true) return;
+        File.WriteAllText(dlg.FileName, SteadySamplingExportHelper.FormatAsCsv(SamplingRecords, CurrentSamplingVariables), new System.Text.UTF8Encoding(true));
+        IsSamplingDirty = false;
+        StatusMessage = $"已匯出 {SamplingRecords.Count} 筆定速取值紀錄至 {Path.GetFileName(dlg.FileName)}";
+    }
+
+    [RelayCommand]
+    private void DeleteSelectedSamplingRecord()
+    {
+        if (SelectedSamplingRowIndex < 0 || SelectedSamplingRowIndex >= SamplingRecords.Count) return;
+        SamplingRecords.RemoveAt(SelectedSamplingRowIndex);
+        SelectedSamplingRowIndex = -1;
+        RebuildSamplingRecordsView();
+        IsSamplingDirty = SamplingRecords.Count > 0;
+        StatusMessage = $"已刪除選取定速取值紀錄（剩餘 {SamplingRecords.Count} 筆）";
+    }
+
+    [RelayCommand]
+    private void ClearSamplingRecords()
+    {
+        SamplingRecords.Clear();
+        SelectedSamplingRowIndex = -1;
+        RebuildSamplingRecordsView();
+        IsSamplingDirty = false;
+        StatusMessage = "已清空定速取值紀錄清單";
+    }
 
     [RelayCommand]
     private void ToggleMonitorExpanded() => IsMonitorExpanded = !IsMonitorExpanded;
@@ -896,6 +1327,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         _target = target;
         SteadyCalibrator.Records.CollectionChanged += OnSteadyRecordsCollectionChanged;
         AutoFuelRecords.CollectionChanged += (_, _) => IsAutoFuelDirty = AutoFuelRecords.Count > 0;
+        RefreshAvailableSamplingLists();
+        InitDefaultSamplingConditions();
         StatusHistory.Add(new StatusLogEntry(DateTime.Now.ToString("HH:mm:ss"), StatusMessage, StatusLogLevel.Info));
     }
 
@@ -1454,7 +1887,19 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             NavPanelWidth = Math.Clamp(NavPanelWidth > 0 ? NavPanelWidth : 165.0, 130.0, 320.0),
             SelectedNavKey = (SelectedWorkspaceTabIndex >= 0 && SelectedWorkspaceTabIndex < NavKeys.Length)
                 ? NavKeys[SelectedWorkspaceTabIndex]
-                : NavKeys[0]
+                : NavKeys[0],
+            SelectedSamplingListName = string.IsNullOrWhiteSpace(SelectedSamplingListName) ? null : SelectedSamplingListName,
+            SamplingReadySec = SamplingReadySec,
+            SamplingRunSec = SamplingRunSec,
+            SamplingMaxRepeatsPerCondition = Math.Max(1, SamplingMaxRepeatsPerCondition),
+            SamplingModeIndex = SamplingModeIndex,
+            SamplingConditions = SamplingConditions.Select(c => c.ToProfile()).ToList(),
+            SamplingPointVarA = SamplingPointVarA,
+            SamplingPointTolA = SamplingPointTolA,
+            SamplingPointTolModeAIndex = SamplingPointTolModeAIndex,
+            SamplingPointVarB = SamplingPointVarB,
+            SamplingPointTolB = SamplingPointTolB,
+            SamplingPointTolModeBIndex = SamplingPointTolModeBIndex
         };
 
         foreach (var slot in KpiSlots)
@@ -1719,6 +2164,23 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
                 int navIdx = Array.FindIndex(NavKeys, k => string.Equals(k, profile.SelectedNavKey, StringComparison.OrdinalIgnoreCase));
                 if (navIdx >= 0) SelectedWorkspaceTabIndex = navIdx;
             }
+            SamplingReadySec = profile.SamplingReadySec > 0 ? profile.SamplingReadySec : 2.0;
+            SamplingRunSec = profile.SamplingRunSec > 0 ? profile.SamplingRunSec : 3.0;
+            SamplingMaxRepeatsPerCondition = profile.SamplingMaxRepeatsPerCondition > 0 ? profile.SamplingMaxRepeatsPerCondition : 1;
+            SamplingModeIndex = profile.SamplingModeIndex == 1 ? 1 : 0;
+            SamplingPointVarA = !string.IsNullOrWhiteSpace(profile.SamplingPointVarA) ? profile.SamplingPointVarA : "nmot_w";
+            SamplingPointTolA = profile.SamplingPointTolA.HasValue && profile.SamplingPointTolA.Value >= 0 ? profile.SamplingPointTolA.Value : 50.0;
+            SamplingPointTolModeAIndex = profile.SamplingPointTolModeAIndex == 1 ? 1 : 0;
+            SamplingPointVarB = !string.IsNullOrWhiteSpace(profile.SamplingPointVarB) ? profile.SamplingPointVarB : "wdkba_w";
+            SamplingPointTolB = profile.SamplingPointTolB.HasValue && profile.SamplingPointTolB.Value >= 0 ? profile.SamplingPointTolB.Value : 2.0;
+            SamplingPointTolModeBIndex = profile.SamplingPointTolModeBIndex.HasValue ? (profile.SamplingPointTolModeBIndex.Value == 1 ? 1 : 0) : 1;
+            if (profile.SamplingConditions != null && profile.SamplingConditions.Count > 0)
+                ReplaceSamplingConditions(profile.SamplingConditions.Select(SamplingConditionItem.FromProfile));
+            else
+                ReplaceSamplingConditions(SamplingConditionItem.CreateDefaults());
+            IsSamplingEnabled = false;
+            RefreshAvailableSamplingLists();
+            LoadSamplingListByName(profile.SelectedSamplingListName, warnIfMissing: !string.IsNullOrWhiteSpace(profile.SelectedSamplingListName));
             OnPropertyChanged(nameof(AutoFuelSettingsSummary));
             OnPropertyChanged(nameof(SteadySettingsSummary));
             RefreshSteadyRecordsTargetBand();

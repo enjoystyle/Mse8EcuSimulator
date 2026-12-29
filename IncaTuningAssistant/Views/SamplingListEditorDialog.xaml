@@ -1,0 +1,91 @@
+<Window x:Class="Mse8EcuSimulator.Views.SamplingListEditorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="管理自訂取值清單 (SamplingLists\*.json)"
+        Width="680" Height="500"
+        MinWidth="560" MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="#F4F6F9">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 上方：清單切換與存刪控制 -->
+        <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="💾 儲存" Click="OnSaveClick" Padding="8,3" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="SemiBold"/>
+                    <Button Content="📄 另存新清單" Click="OnSaveAsClick" Padding="8,3" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="SemiBold"/>
+                    <Button Content="🗑 刪除清單" Click="OnDeleteListClick" Padding="8,3" Background="#FEE2E2"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="目前清單：" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="ListSelectorCombo" Width="190" Padding="4,2" SelectionChanged="OnListSelectionChanged"/>
+                    <TextBlock x:Name="ListCountHint" VerticalAlignment="Center" Foreground="#64748B" FontSize="11" Margin="8,0,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- 中間：左邊可用變數搜尋，右邊已選取順序清單 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左側：可用變數 -->
+            <Border Grid.Column="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="可用變數（支援 * 萬用字元，雙擊加入）" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,0,4"/>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                        <Button DockPanel.Dock="Right" Content="➕ 直接加入" Click="OnAddCustomTextClick" Padding="6,2" Margin="4,0,0,0" FontSize="11"/>
+                        <TextBox x:Name="SearchBox" Padding="4,2" FontSize="11.5" TextChanged="OnSearchTextChanged" ToolTip="輸入變數名稱或 * 萬用字元過濾"/>
+                    </DockPanel>
+                    <ListBox x:Name="AvailableVarsList"
+                             MouseDoubleClick="OnAvailableDoubleClick"
+                             FontFamily="Consolas"
+                             FontSize="11.5"
+                             BorderBrush="#E2E8F0"/>
+                </DockPanel>
+            </Border>
+
+            <!-- 中間操作按鈕 -->
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0">
+                <Button Content="加入 ▶" Click="OnAddSelectedClick" Padding="8,4" Margin="0,0,0,6" Background="#DBEAFE" FontWeight="SemiBold"/>
+                <Button Content="◀ 移除" Click="OnRemoveSelectedClick" Padding="8,4"/>
+            </StackPanel>
+
+            <!-- 右側：已選取清單 -->
+            <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="▲" Click="OnMoveUpClick" Width="26" Padding="0,1" Margin="0,0,2,0" ToolTip="上移"/>
+                            <Button Content="▼" Click="OnMoveDownClick" Width="26" Padding="0,1" Margin="0,0,4,0" ToolTip="下移"/>
+                            <Button Content="清空" Click="OnClearVarsClick" Padding="6,1" FontSize="11"/>
+                        </StackPanel>
+                        <TextBlock Text="已選取取值清單（依順序輸出）" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ListBox x:Name="SelectedVarsList"
+                             MouseDoubleClick="OnRemoveSelectedClick"
+                             FontFamily="Consolas"
+                             FontSize="11.5"
+                             BorderBrush="#E2E8F0"/>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- 下方：狀態與完成 -->
+        <DockPanel Grid.Row="2" Margin="0,8,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="✔ 完成並套用" Click="OnApplyAndCloseClick" Padding="12,4" Margin="0,0,6,0" Background="#DCFCE7" FontWeight="Bold"/>
+                <Button Content="取消" Click="OnCancelClick" Padding="10,4"/>
+            </StackPanel>
+            <TextBlock x:Name="DialogStatusText" VerticalAlignment="Center" Foreground="#475569" FontSize="11" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+    </Grid>
+</Window>

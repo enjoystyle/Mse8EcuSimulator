@@ -1034,4 +1034,24 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             vm.StatusMessage = $"已貼上 {count} 格並同步寫入目標";
         }
     }
+
+    private void OnOpenSamplingListEditorClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        var dlg = new SamplingListEditorDialog(_vm) { Owner = Window.GetWindow(this) };
+        dlg.ShowDialog();
+    }
+
+    private void OnSamplingRecordsGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)
+    {
+        if (sender is DataGrid dg &&
+            dg.ItemsSource is DataView dv &&
+            dv.Table != null &&
+            dv.Table.Columns.Contains(e.PropertyName))
+        {
+            string? caption = dv.Table.Columns[e.PropertyName]?.Caption;
+            if (!string.IsNullOrWhiteSpace(caption))
+                e.Column.Header = caption;
+        }
+    }
 }

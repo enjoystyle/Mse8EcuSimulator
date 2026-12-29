@@ -697,13 +697,30 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [NotifyPropertyChangedFor(nameof(SamplingSettingsSummary))]
     private int _samplingMaxRepeatsPerCondition = 1;
 
-    // 獨立工況點座標判定（與上方穩定條件清單解耦）
+    // 獨立工況點座標判定（與上方穩定條件清單解耦；3 組各自獨立勾選）
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingPointDedupHint))]
+    private bool _enableSamplingPointA = true;
     [ObservableProperty] private string _samplingPointVarA = "nmot_w";
     [ObservableProperty] private double _samplingPointTolA = 50.0;
     [ObservableProperty] private int _samplingPointTolModeAIndex = 0; // 0=數值, 1=%
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingPointDedupHint))]
+    private bool _enableSamplingPointB = true;
     [ObservableProperty] private string _samplingPointVarB = "wdkba_w";
     [ObservableProperty] private double _samplingPointTolB = 2.0;
     [ObservableProperty] private int _samplingPointTolModeBIndex = 1; // 0=數值, 1=%
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SamplingPointDedupHint))]
+    private bool _enableSamplingPointSpeed = false;
+    [ObservableProperty] private string _samplingPointVarSpeed = string.Empty;
+    [ObservableProperty] private double _samplingPointTolSpeed = 2.0;
+    [ObservableProperty] private int _samplingPointTolModeSpeedIndex = 0; // 0=數值, 1=%
+
+    public string SamplingPointDedupHint =>
+        (!EnableSamplingPointA && !EnableSamplingPointB && !EnableSamplingPointSpeed)
+            ? "（未啟用工況點去重）"
+            : string.Empty;
 
     public string SamplingSettingsSummary =>
         $"已啟用 {EnabledSamplingConditionCount} 項條件｜穩定 {SamplingReadySec:G4}s｜取值 {SamplingRunSec:G4}s｜同點上限 {Math.Max(1, SamplingMaxRepeatsPerCondition)} 次";
@@ -1899,7 +1916,13 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SamplingPointTolModeAIndex = SamplingPointTolModeAIndex,
             SamplingPointVarB = SamplingPointVarB,
             SamplingPointTolB = SamplingPointTolB,
-            SamplingPointTolModeBIndex = SamplingPointTolModeBIndex
+            SamplingPointTolModeBIndex = SamplingPointTolModeBIndex,
+            EnableSamplingPointA = EnableSamplingPointA,
+            EnableSamplingPointB = EnableSamplingPointB,
+            EnableSamplingPointSpeed = EnableSamplingPointSpeed,
+            SamplingPointVarSpeed = SamplingPointVarSpeed,
+            SamplingPointTolSpeed = SamplingPointTolSpeed,
+            SamplingPointTolModeSpeedIndex = SamplingPointTolModeSpeedIndex
         };
 
         foreach (var slot in KpiSlots)
@@ -2174,6 +2197,12 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SamplingPointVarB = !string.IsNullOrWhiteSpace(profile.SamplingPointVarB) ? profile.SamplingPointVarB : "wdkba_w";
             SamplingPointTolB = profile.SamplingPointTolB.HasValue && profile.SamplingPointTolB.Value >= 0 ? profile.SamplingPointTolB.Value : 2.0;
             SamplingPointTolModeBIndex = profile.SamplingPointTolModeBIndex.HasValue ? (profile.SamplingPointTolModeBIndex.Value == 1 ? 1 : 0) : 1;
+            EnableSamplingPointA = profile.EnableSamplingPointA ?? true;
+            EnableSamplingPointB = profile.EnableSamplingPointB ?? true;
+            EnableSamplingPointSpeed = profile.EnableSamplingPointSpeed ?? false;
+            SamplingPointVarSpeed = profile.SamplingPointVarSpeed ?? string.Empty;
+            SamplingPointTolSpeed = profile.SamplingPointTolSpeed.HasValue && profile.SamplingPointTolSpeed.Value >= 0 ? profile.SamplingPointTolSpeed.Value : 2.0;
+            SamplingPointTolModeSpeedIndex = profile.SamplingPointTolModeSpeedIndex == 1 ? 1 : 0;
             if (profile.SamplingConditions != null && profile.SamplingConditions.Count > 0)
                 ReplaceSamplingConditions(profile.SamplingConditions.Select(SamplingConditionItem.FromProfile));
             else

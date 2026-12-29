@@ -222,7 +222,16 @@ public sealed record SteadySamplingConfig(
     AxisToleranceMode PointTolModeA,
     string PointVarB,
     double PointTolB,
-    AxisToleranceMode PointTolModeB);
+    AxisToleranceMode PointTolModeB,
+    bool EnablePointA = true,
+    bool EnablePointB = true,
+    bool EnablePointSpeed = false,
+    string PointVarSpeed = "",
+    double PointTolSpeed = 2.0,
+    AxisToleranceMode PointTolModeSpeed = AxisToleranceMode.Absolute)
+{
+    public bool HasAnyPointAnchorEnabled => EnablePointA || EnablePointB || EnablePointSpeed;
+}
 
 public sealed class SteadySamplingRecord
 {
@@ -385,6 +394,7 @@ public sealed class SteadySamplingEngine
     private bool _hasPointAnchor;
     private double _pointAnchorA;
     private double _pointAnchorB;
+    private double _pointAnchorSpeed;
     private int _condCompletedCount;
 
     private readonly Dictionary<string, (double Sum, int Count)> _varAccum = new(StringComparer.OrdinalIgnoreCase);
@@ -514,13 +524,14 @@ public sealed class SteadySamplingEngine
 
         double? ptA = !string.IsNullOrWhiteSpace(cfg.PointVarA) ? readVar(cfg.PointVarA.Trim()) : null;
         double? ptB = !string.IsNullOrWhiteSpace(cfg.PointVarB) ? readVar(cfg.PointVarB.Trim()) : null;
+        double? ptSpeed = !string.IsNullOrWhiteSpace(cfg.PointVarSpeed) ? readVar(cfg.PointVarSpeed.Trim()) : null;
         double? tempVal = readVar("tmot");
         int maxRepeats = Math.Max(1, cfg.MaxRepeatsPerCondition);
 
-        // 2. 自動模式：檢查獨立工況點座標的「同工況點最多取幾次」上限
-        if (Mode == SteadySamplingMode.Auto && _hasPointAnchor && _condCompletedCount >= maxRepeats)
+        // 2. 自動模式：檢查獨立工況點座標的「同工況點最多取幾次」上限（3 項全未勾選時略過限制）
+        if (Mode == SteadySamplingMode.Auto && cfg.HasAnyPointAnchorEnabled && _hasPointAnchor && _condCompletedCount >= maxRepeats)
         {
-            bool stillSamePoint = IsWithinPointAnchor(ptA, ptB, _pointAnchorA, _pointAnchorB, cfg);
+            bool stillSamePoint = IsWithinPointAnchor(ptA, ptB, ptSpeed, _pointAnchorA, _pointAnchorB, _pointAnchorSpeed, cfg);
             if (stillSamePoint)
             {
                 State = SteadySamplingState.Finish;
@@ -647,9 +658,21 @@ public sealed class SteadySamplingEngine
                     ProgressPct = 100.0;
                     StatusDetail = $"Finish：手動取值完成（#{completedRecord.Sequence}，樣本 {sampleCount} 筆），等待下次手動啟動";
                 }
+                else if (!cfg.HasAnyPointAnchorEnabled)
+                {
+                    _hasPointAnchor = false;
+                    _condCompletedCount = 0;
+                    State = SteadySamplingState.Monitor;
+                    IsConditionLimitReached = false;
+                    ElapsedInPhaseSec = 0.0;
+                    TargetPhaseSec = 0.0;
+                    RemainingSec = 0.0;
+                    ProgressPct = 0.0;
+                    StatusDetail = $"完成 #{completedRecord.Sequence}（未啟用工況點去重），自動返回 Monitor 等待下一輪...";
+                }
                 else
                 {
-                    if (_hasPointAnchor && IsWithinPointAnchor(avgA, avgB, _pointAnchorA, _pointAnchorB, cfg))
+                    if (_hasPointAnchor && IsWithinPointAnchor(avgA, avgB, ptSpeed, _pointAnchorA, _pointAnchorB, _pointAnchorSpeed, cfg))
                     {
                         _condCompletedCount++;
                     }
@@ -658,6 +681,7 @@ public sealed class SteadySamplingEngine
                         _hasPointAnchor = true;
                         _pointAnchorA = avgA;
                         _pointAnchorB = avgB;
+                        _pointAnchorSpeed = ptSpeed ?? 0.0;
                         _condCompletedCount = 1;
                     }
 
@@ -751,17 +775,34 @@ public sealed class SteadySamplingEngine
         return null;
     }
 
-    private static bool IsWithinPointAnchor(double? ptA, double? ptB, double anchorA, double anchorB, SteadySamplingConfig cfg)
+    private static bool IsWithinPointAnchor(
+        double? ptA, double? ptB, double? ptSpeed,
+        double anchorA, double anchorB, double anchorSpeed,
+        SteadySamplingConfig cfg)
     {
-        bool checkA = !string.IsNullOrWhiteSpace(cfg.PointVarA) && ptA.HasValue;
-        bool checkB = !string.IsNullOrWhiteSpace(cfg.PointVarB) && ptB.HasValue;
-        if (!checkA && !checkB)
+        if (!cfg.HasAnyPointAnchorEnabled)
             return false;
-        if (checkA && !IsWithinTolerance(ptA!.Value, anchorA, cfg.PointTolA, cfg.PointTolModeA))
-            return false;
-        if (checkB && !IsWithinTolerance(ptB!.Value, anchorB, cfg.PointTolB, cfg.PointTolModeB))
-            return false;
-        return true;
+
+        bool checkedAny = false;
+        if (cfg.EnablePointA && !string.IsNullOrWhiteSpace(cfg.PointVarA) && ptA.HasValue)
+        {
+            checkedAny = true;
+            if (!IsWithinTolerance(ptA.Value, anchorA, cfg.PointTolA, cfg.PointTolModeA))
+                return false;
+        }
+        if (cfg.EnablePointB && !string.IsNullOrWhiteSpace(cfg.PointVarB) && ptB.HasValue)
+        {
+            checkedAny = true;
+            if (!IsWithinTolerance(ptB.Value, anchorB, cfg.PointTolB, cfg.PointTolModeB))
+                return false;
+        }
+        if (cfg.EnablePointSpeed && !string.IsNullOrWhiteSpace(cfg.PointVarSpeed) && ptSpeed.HasValue)
+        {
+            checkedAny = true;
+            if (!IsWithinTolerance(ptSpeed.Value, anchorSpeed, cfg.PointTolSpeed, cfg.PointTolModeSpeed))
+                return false;
+        }
+        return checkedAny;
     }
 
     public static bool CompareNumeric(double value, NumericCompareOperator op, double target) => op switch

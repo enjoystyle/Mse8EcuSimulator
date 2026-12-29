@@ -199,4 +199,10 @@ public sealed class WorkspaceLayoutProfile
     public string? SamplingPointVarB { get; set; }
     public double? SamplingPointTolB { get; set; }
     public int? SamplingPointTolModeBIndex { get; set; }
+    public bool? EnableSamplingPointA { get; set; }
+    public bool? EnableSamplingPointB { get; set; }
+    public bool? EnableSamplingPointSpeed { get; set; }
+    public string? SamplingPointVarSpeed { get; set; }
+    public double? SamplingPointTolSpeed { get; set; }
+    public int? SamplingPointTolModeSpeedIndex { get; set; }
 }

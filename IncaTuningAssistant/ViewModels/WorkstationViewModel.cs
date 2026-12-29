@@ -1708,7 +1708,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
             (AxisToleranceMode)SamplingPointTolModeAIndex,
             SamplingPointVarB,
             SamplingPointTolB,
-            (AxisToleranceMode)SamplingPointTolModeBIndex);
+            (AxisToleranceMode)SamplingPointTolModeBIndex,
+            EnableSamplingPointA,
+            EnableSamplingPointB,
+            EnableSamplingPointSpeed,
+            SamplingPointVarSpeed,
+            SamplingPointTolSpeed,
+            (AxisToleranceMode)SamplingPointTolModeSpeedIndex);
 
         SamplingEngine.Tick(
             dtSec,
@@ -2276,7 +2282,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                     activePollNames.Add(ExternalAfrChannelName);
                 if (IsSamplingEnabled || SelectedWorkspaceTabIndex == 5)
                 {
-                    foreach (string? chName in new[] { SamplingPointVarA, SamplingPointVarB, "tmot" })
+                    foreach (string? chName in new[] { EnableSamplingPointA ? SamplingPointVarA : null, EnableSamplingPointB ? SamplingPointVarB : null, EnableSamplingPointSpeed ? SamplingPointVarSpeed : null, "tmot" })
                     {
                         if (!string.IsNullOrWhiteSpace(chName))
                             activePollNames.Add(chName.Trim());

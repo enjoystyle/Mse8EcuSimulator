@@ -1744,32 +1744,50 @@
                                     </ScrollViewer>
                                 </Border>
 
-                                <!-- 獨立工況點座標判定（與上方穩定條件清單解耦） -->
+                                <!-- 獨立工況點座標判定（與上方穩定條件清單解耦；3 組各自勾選） -->
                                 <WrapPanel VerticalAlignment="Center">
                                     <TextBlock Text="工況點判定（同點上限用）：" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
-                                    <TextBlock Text="變數A" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
+
+                                    <CheckBox Content="座標1(X)" IsChecked="{Binding EnableSamplingPointA}" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
                                     <views:ChannelSearchComboBox AllChannels="{Binding KpiChannelOptions}"
                                                                  SelectedChannelName="{Binding SamplingPointVarA, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                 Width="135"
-                                                                 Margin="0,0,4,0"/>
-                                    <TextBlock Text="±" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
-                                    <TextBox Text="{Binding SamplingPointTolA}" Width="48" FontFamily="Consolas" Padding="3,1" Margin="0,0,3,0"/>
-                                    <ComboBox SelectedIndex="{Binding SamplingPointTolModeAIndex}" Width="54" Margin="0,0,12,0" FontSize="11">
+                                                                 IsEnabled="{Binding EnableSamplingPointA}"
+                                                                 Width="120"
+                                                                 Margin="0,0,3,0"/>
+                                    <TextBlock Text="±" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                    <TextBox Text="{Binding SamplingPointTolA}" IsEnabled="{Binding EnableSamplingPointA}" Width="44" FontFamily="Consolas" Padding="3,1" Margin="0,0,2,0"/>
+                                    <ComboBox SelectedIndex="{Binding SamplingPointTolModeAIndex}" IsEnabled="{Binding EnableSamplingPointA}" Width="50" Margin="0,0,10,0" FontSize="10.5">
                                         <ComboBoxItem Content="數值"/>
                                         <ComboBoxItem Content="%"/>
                                     </ComboBox>
 
-                                    <TextBlock Text="變數B" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
+                                    <CheckBox Content="座標2(Y)" IsChecked="{Binding EnableSamplingPointB}" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
                                     <views:ChannelSearchComboBox AllChannels="{Binding KpiChannelOptions}"
                                                                  SelectedChannelName="{Binding SamplingPointVarB, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                 Width="135"
-                                                                 Margin="0,0,4,0"/>
-                                    <TextBlock Text="±" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
-                                    <TextBox Text="{Binding SamplingPointTolB}" Width="48" FontFamily="Consolas" Padding="3,1" Margin="0,0,3,0"/>
-                                    <ComboBox SelectedIndex="{Binding SamplingPointTolModeBIndex}" Width="54" FontSize="11">
+                                                                 IsEnabled="{Binding EnableSamplingPointB}"
+                                                                 Width="120"
+                                                                 Margin="0,0,3,0"/>
+                                    <TextBlock Text="±" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                    <TextBox Text="{Binding SamplingPointTolB}" IsEnabled="{Binding EnableSamplingPointB}" Width="44" FontFamily="Consolas" Padding="3,1" Margin="0,0,2,0"/>
+                                    <ComboBox SelectedIndex="{Binding SamplingPointTolModeBIndex}" IsEnabled="{Binding EnableSamplingPointB}" Width="50" Margin="0,0,10,0" FontSize="10.5">
                                         <ComboBoxItem Content="數值"/>
                                         <ComboBoxItem Content="%"/>
                                     </ComboBox>
+
+                                    <CheckBox Content="車速" IsChecked="{Binding EnableSamplingPointSpeed}" VerticalAlignment="Center" FontSize="11" Margin="0,0,3,0"/>
+                                    <views:ChannelSearchComboBox AllChannels="{Binding KpiChannelOptions}"
+                                                                 SelectedChannelName="{Binding SamplingPointVarSpeed, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                 IsEnabled="{Binding EnableSamplingPointSpeed}"
+                                                                 Width="115"
+                                                                 Margin="0,0,3,0"/>
+                                    <TextBlock Text="±" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                    <TextBox Text="{Binding SamplingPointTolSpeed}" IsEnabled="{Binding EnableSamplingPointSpeed}" Width="42" FontFamily="Consolas" Padding="3,1" Margin="0,0,2,0"/>
+                                    <ComboBox SelectedIndex="{Binding SamplingPointTolModeSpeedIndex}" IsEnabled="{Binding EnableSamplingPointSpeed}" Width="50" FontSize="10.5">
+                                        <ComboBoxItem Content="數值"/>
+                                        <ComboBoxItem Content="%"/>
+                                    </ComboBox>
+
+                                    <TextBlock Text="{Binding SamplingPointDedupHint}" VerticalAlignment="Center" FontSize="10.5" Foreground="#B45309" FontWeight="SemiBold" Margin="6,0,0,0"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Expander>

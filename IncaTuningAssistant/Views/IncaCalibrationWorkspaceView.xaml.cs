@@ -19,6 +19,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
     private WorkstationViewModel? _vm;
     private readonly List<IYAxis> _extraDaqYAxes = new();
     private MapCurvePreviewWindow? _previewWindow;
+    private Window? _ridePopOutWindow;
     private bool _isScopePanelExpanded;
     private double _lastScopeTimeSec;
     private const double DefaultExpandedMonitorHeight = 192.0;
@@ -54,6 +55,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartCleared -= OnChartCleared;
             _vm.MapDataUpdated -= OnMapDataUpdated;
             _vm.LayoutResetRequested -= OnLayoutResetRequested;
+            _vm.RideVisualUpdated -= OnRideVisualUpdated;
             _vm.PropertyChanged -= OnVmPropertyChanged;
         }
 
@@ -64,7 +66,9 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.ChartCleared += OnChartCleared;
             _vm.MapDataUpdated += OnMapDataUpdated;
             _vm.LayoutResetRequested += OnLayoutResetRequested;
+            _vm.RideVisualUpdated += OnRideVisualUpdated;
             _vm.PropertyChanged += OnVmPropertyChanged;
+            HoribaDrivingChart?.UpdateFromViewModel(_vm);
             _lastExpandedNavWidth = Math.Clamp(_vm.NavPanelWidth > 0 ? _vm.NavPanelWidth : 165.0, 130.0, 320.0);
             _expandedMonitorHeight = _vm.MonitorPanelExpandedHeight > 0
                 ? Math.Clamp(_vm.MonitorPanelExpandedHeight, MinExpandedMonitorHeight, 900.0)
@@ -1040,6 +1044,114 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         if (_vm == null) return;
         var dlg = new SamplingListEditorDialog(_vm) { Owner = Window.GetWindow(this) };
         dlg.ShowDialog();
+    }
+
+    private void OnRideVisualUpdated()
+    {
+        HoribaDrivingChart?.UpdateFromViewModel(_vm);
+    }
+
+    private void OnOpenRouteEditorClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        var dlg = new RouteEditorDialog(_vm) { Owner = Window.GetWindow(sender as DependencyObject ?? this) };
+        dlg.ShowDialog();
+    }
+
+    private void OnImportRideRouteClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        DrivingRouteStore.EnsureDirectory();
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "匯入路線檔案 (.csv / .txt / .asc)",
+            Filter = "路線檔案 (*.csv;*.txt;*.asc;*.ascii)|*.csv;*.txt;*.asc;*.ascii|所有檔案 (*.*)|*.*",
+            InitialDirectory = DrivingRouteStore.RoutesDirectory
+        };
+        var owner = Window.GetWindow(sender as DependencyObject ?? this);
+        if (dlg.ShowDialog(owner) != true) return;
+
+        try
+        {
+            var inspection = DrivingRouteStore.InspectFile(dlg.FileName);
+            List<DrivingRoutePoint> pts;
+            if (inspection.RequiresMapping)
+            {
+                var mapDlg = new RouteColumnMappingDialog(inspection, _vm.RideLastTimeColumnName, _vm.RideLastSpeedColumnName)
+                {
+                    Owner = owner
+                };
+                if (mapDlg.ShowDialog() != true) return;
+                _vm.RideLastTimeColumnName = mapDlg.SelectedTimeColumnName;
+                _vm.RideLastSpeedColumnName = mapDlg.SelectedSpeedColumnName;
+                _vm.MarkLayoutDirty();
+                pts = DrivingRouteStore.ParseFileWithColumns(dlg.FileName, mapDlg.SelectedTimeColumnIndex, mapDlg.SelectedSpeedColumnIndex);
+            }
+            else
+            {
+                pts = DrivingRouteStore.ParseFile(dlg.FileName);
+            }
+
+            if (pts.Count < 2)
+            {
+                MessageBox.Show(owner, "路線檔有效資料點不足 2 筆，請確認欄位選擇或格式。", "匯入路線", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            _vm.ApplyRoutePoints(System.IO.Path.GetFileName(dlg.FileName), System.IO.Path.GetFileName(dlg.FileName), pts);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(owner, $"匯入路線失敗：{ex.Message}", "匯入路線", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OnPopOutRideAssistClick(object sender, RoutedEventArgs e)
+    {
+        if (_ridePopOutWindow != null)
+        {
+            _ridePopOutWindow.Activate();
+            return;
+        }
+
+        RideAssistHostContainer.Children.Remove(RideAssistContentRoot);
+        RideAssistPoppedPlaceholder.Visibility = Visibility.Visible;
+        RidePopOutButton.Visibility = Visibility.Collapsed;
+
+        var win = new Window
+        {
+            Title = "輔助騎乘（獨立視窗）",
+            Width = 1080,
+            Height = 680,
+            MinWidth = 760,
+            MinHeight = 480,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            Content = RideAssistContentRoot,
+            DataContext = _vm
+        };
+        win.Closed += (_, _) => ReturnRideAssistToMainHost();
+        _ridePopOutWindow = win;
+        win.Show();
+    }
+
+    private void OnPopInRideAssistClick(object sender, RoutedEventArgs e)
+    {
+        _ridePopOutWindow?.Close();
+    }
+
+    private void ReturnRideAssistToMainHost()
+    {
+        if (_ridePopOutWindow != null)
+        {
+            _ridePopOutWindow.Content = null;
+            _ridePopOutWindow = null;
+        }
+
+        if (!RideAssistHostContainer.Children.Contains(RideAssistContentRoot))
+            RideAssistHostContainer.Children.Add(RideAssistContentRoot);
+
+        RideAssistPoppedPlaceholder.Visibility = Visibility.Collapsed;
+        RidePopOutButton.Visibility = Visibility.Visible;
+        HoribaDrivingChart?.UpdateFromViewModel(_vm);
     }
 
     private void OnSamplingRecordsGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)

@@ -205,4 +205,15 @@ public sealed class WorkspaceLayoutProfile
     public string? SamplingPointVarSpeed { get; set; }
     public double? SamplingPointTolSpeed { get; set; }
     public int? SamplingPointTolModeSpeedIndex { get; set; }
+
+    // 10. 輔助騎乘設定（相容舊版配置檔）
+    public string? RideSpeedChannel { get; set; }
+    public double? RideUpperTolKmh { get; set; }
+    public double? RideLowerTolKmh { get; set; }
+    public double? RideTimeTolSec { get; set; }
+    public int? RideCountdownSec { get; set; }
+    public int? RideDistanceUnitIndex { get; set; } // 0=km, 1=m
+    public string? RideLastRouteFileName { get; set; }
+    public string? RideLastTimeColumnName { get; set; }
+    public string? RideLastSpeedColumnName { get; set; }
 }

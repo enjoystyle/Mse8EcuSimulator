@@ -664,8 +664,319 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         "燃油/噴射變更修正",
         "自動基礎油量標定",
         "定速多點標定",
-        "定速取值"
+        "定速取值",
+        "輔助騎乘"
     };
+
+    // =========================================================================
+    // 輔助騎乘（HORIBA CRSD-7000 路線輔助模式 + 自由計量模式）
+    // =========================================================================
+    public DrivingAidEngine RideEngine { get; } = new();
+    public event Action? RideVisualUpdated;
+
+    private System.Windows.Threading.DispatcherTimer? _rideTimer;
+    private readonly System.Diagnostics.Stopwatch _rideTickSw = new();
+    private double _lastRideTickSec;
+    private double _latestLiveRideSpeedKmh;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRideRouteMode))]
+    [NotifyPropertyChangedFor(nameof(IsRideFreeMode))]
+    private int _rideModeIndex = 0;
+    public bool IsRideRouteMode => RideModeIndex == 0;
+    public bool IsRideFreeMode => RideModeIndex == 1;
+
+    [ObservableProperty] private string _rideSpeedChannel = "VehV_v";
+    [ObservableProperty] private int _rideCountdownSec = 5;
+    [ObservableProperty] private int _rideDistanceUnitIndex = 0; // 0=km, 1=m
+    [ObservableProperty] private double _rideUpperTolKmh = 2.0;
+    [ObservableProperty] private double _rideLowerTolKmh = 2.0;
+    [ObservableProperty] private double _rideTimeTolSec = 1.0;
+    [ObservableProperty] private double _rideSpeedMaxManual = 0.0;
+    [ObservableProperty] private bool _rideShowFullRouteView;
+    [ObservableProperty] private string _rideRouteName = "尚未載入路線";
+    [ObservableProperty] private string _rideLastRouteFileName = string.Empty;
+    [ObservableProperty] private string _rideLastTimeColumnName = string.Empty;
+    [ObservableProperty] private string _rideLastSpeedColumnName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RideDragLockButtonText))]
+    private bool _isRideDragLocked = true;
+    public string RideDragLockButtonText => IsRideDragLocked ? "🔒 鎖定拖拉" : "🔓 解鎖拖拉";
+
+    [RelayCommand]
+    private void ToggleRideDragLock()
+    {
+        if (IsRideRunningOrCountdown)
+        {
+            IsRideDragLocked = true;
+            return;
+        }
+        IsRideDragLocked = !IsRideDragLocked;
+        RideVisualUpdated?.Invoke();
+    }
+
+    public void SeekRideToTime(double timeSec)
+    {
+        RideEngine.SeekToTime(timeSec);
+        RefreshRideDisplayMetrics();
+        RideVisualUpdated?.Invoke();
+    }
+
+    [ObservableProperty] private string _rideRunStateText = "待機";
+    [ObservableProperty] private string _rideActualSpeedText = "0.0 km/h";
+    [ObservableProperty] private string _rideTargetSpeedText = "0.0 km/h";
+    [ObservableProperty] private bool _isRideOutOfBounds;
+    [ObservableProperty] private string _rideTheoreticalDistText = "0.000 km";
+    [ObservableProperty] private string _rideActualDistText = "0.000 km";
+    [ObservableProperty] private string _rideAbsErrorDistText = "0.000 km";
+    [ObservableProperty] private string _rideOutOfBoundsSecText = "0.0 sec";
+    [ObservableProperty] private string _rideOutOfBoundsDistText = "0.000 km";
+    [ObservableProperty] private string _rideTimeSummaryText = "總共 0.0s ｜ 經過 0.0s ｜ 剩餘 0.0s";
+
+    [ObservableProperty] private string _freeCurrentSpeedText = "0.00 km/h";
+    [ObservableProperty] private string _freeDistanceText = "0.000 km";
+    [ObservableProperty] private string _freeElapsedText = "00:00.0";
+    [ObservableProperty] private string _freeAvgSpeedText = "0.00 km/h";
+    [ObservableProperty] private string _freeCountdownHintText = string.Empty;
+
+    public bool IsRideRunningOrCountdown =>
+        RideEngine.RunState is DrivingAidRunState.Countdown or DrivingAidRunState.Running;
+
+    partial void OnRideCountdownSecChanged(int value)
+    {
+        if (value < 0) RideCountdownSec = 0;
+        else if (value > 30) RideCountdownSec = 30;
+    }
+
+    partial void OnRideDistanceUnitIndexChanged(int value) => RefreshRideDisplayMetrics();
+    partial void OnRideUpperTolKmhChanged(double value) => RideVisualUpdated?.Invoke();
+    partial void OnRideLowerTolKmhChanged(double value) => RideVisualUpdated?.Invoke();
+    partial void OnRideTimeTolSecChanged(double value)
+    {
+        if (value < 0.0) { RideTimeTolSec = 0.0; return; }
+        if (value > 5.0) { RideTimeTolSec = 5.0; return; }
+        RideVisualUpdated?.Invoke();
+    }
+    partial void OnRideSpeedMaxManualChanged(double value) => RideVisualUpdated?.Invoke();
+    partial void OnRideShowFullRouteViewChanged(bool value) => RideVisualUpdated?.Invoke();
+
+    protected void StopRideTimer()
+    {
+        _rideTimer?.Stop();
+        _rideTickSw.Stop();
+    }
+
+    private void EnsureRideTimerStarted()
+    {
+        if (_rideTimer == null)
+        {
+            _rideTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(50)
+            };
+            _rideTimer.Tick += OnRideTimerTick;
+        }
+        _lastRideTickSec = 0.0;
+        _rideTickSw.Restart();
+        if (!_rideTimer.IsEnabled)
+            _rideTimer.Start();
+    }
+
+    public void UpdateRideLiveSpeed(double speedKmh)
+    {
+        _latestLiveRideSpeedKmh = Math.Max(0.0, speedKmh);
+        if (!IsRideRunningOrCountdown)
+        {
+            RideEngine.UpdateIdlePreviewSpeed(_latestLiveRideSpeedKmh);
+            RefreshRideDisplayMetrics();
+        }
+    }
+
+    private void OnRideTimerTick(object? sender, EventArgs e)
+    {
+        double nowSec = _rideTickSw.Elapsed.TotalSeconds;
+        double dt = Math.Clamp(nowSec - _lastRideTickSec, 0.0, 0.25);
+        _lastRideTickSec = nowSec;
+
+        RideEngine.Tick(dt, _latestLiveRideSpeedKmh, RideUpperTolKmh, RideLowerTolKmh, RideTimeTolSec);
+        RefreshRideDisplayMetrics();
+        RideVisualUpdated?.Invoke();
+
+        if (RideEngine.RunState is DrivingAidRunState.Finished or DrivingAidRunState.Stopped or DrivingAidRunState.Idle)
+        {
+            StopRideTimer();
+            if (RideEngine.RunState == DrivingAidRunState.Finished)
+                StatusMessage = $"🏁 輔助騎乘已完成（實際 {RideActualDistText}，絕對誤差 {RideAbsErrorDistText}）";
+        }
+    }
+
+    private string FormatRideDistance(double meters) =>
+        RideDistanceUnitIndex == 1
+            ? $"{meters:F1} m"
+            : $"{meters / 1000.0:F3} km";
+
+    private string FormatRideAbsError(double meters) =>
+        RideDistanceUnitIndex == 1
+            ? $"{meters / 1000.0:F3} km ({meters:F1} m)"
+            : $"{meters / 1000.0:F3} km";
+
+    public void RefreshRideDisplayMetrics()
+    {
+        RideRunStateText = RideEngine.RunState switch
+        {
+            DrivingAidRunState.Countdown => $"倒數 {Math.Ceiling(RideEngine.CountdownRemainingSec):F0}s",
+            DrivingAidRunState.Running => "執行中",
+            DrivingAidRunState.Finished => "已完成",
+            DrivingAidRunState.Stopped => "已停止",
+            _ => "待機"
+        };
+
+        RideActualSpeedText = $"{RideEngine.CurrentActualSpeedKmh:F1} km/h";
+        RideTargetSpeedText = $"{RideEngine.CurrentTargetSpeedKmh:F1} km/h";
+        IsRideOutOfBounds = RideEngine.IsOutOfBounds;
+
+        RideTheoreticalDistText = FormatRideDistance(RideEngine.TheoreticalDistanceMeters);
+        RideActualDistText = FormatRideDistance(RideEngine.ActualDistanceMeters);
+        RideAbsErrorDistText = FormatRideAbsError(RideEngine.AbsTrajectoryErrorMeters);
+        RideOutOfBoundsSecText = $"{RideEngine.OutOfBoundsSec:F1} sec";
+        RideOutOfBoundsDistText = FormatRideDistance(RideEngine.OutOfBoundsDistanceMeters);
+        RideTimeSummaryText = $"總共 {RideEngine.TotalRouteSec:F1}s ｜ 經過 {RideEngine.ElapsedSec:F1}s ｜ 剩餘 {RideEngine.RemainingSec:F1}s";
+
+        FreeCurrentSpeedText = $"{RideEngine.CurrentActualSpeedKmh:F2} km/h";
+        FreeDistanceText = FormatRideDistance(RideEngine.FreeDistanceMeters);
+        var ts = TimeSpan.FromSeconds(Math.Max(0.0, RideEngine.FreeElapsedSec));
+        FreeElapsedText = $"{(int)ts.TotalMinutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 100}";
+        FreeAvgSpeedText = $"{RideEngine.FreeAverageSpeedKmh:F2} km/h";
+        FreeCountdownHintText = (RideEngine.Mode == DrivingAidMode.FreeMeter && RideEngine.RunState == DrivingAidRunState.Countdown)
+            ? $"倒數 {Math.Ceiling(RideEngine.CountdownRemainingSec):F0} 秒後開始計量..."
+            : string.Empty;
+    }
+
+    public void ApplyRoutePoints(string displayName, string? fileName, IEnumerable<DrivingRoutePoint> points)
+    {
+        StopRideTimer();
+        RideEngine.LoadRoute(points);
+        RideRouteName = displayName;
+        if (fileName != null)
+            RideLastRouteFileName = fileName;
+        RefreshRideDisplayMetrics();
+        RideVisualUpdated?.Invoke();
+        StatusMessage = $"已載入路線「{displayName}」（{RideEngine.RoutePoints.Count} 點，{RideEngine.TotalRouteSec:F1}s，理論 {RideTheoreticalDistText}）";
+    }
+
+    public void TryAutoLoadRouteFile(string? fileName, bool warnIfMissing)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return;
+        string candidate = Path.IsPathRooted(fileName)
+            ? fileName
+            : Path.Combine(DrivingRouteStore.RoutesDirectory, fileName);
+
+        if (!File.Exists(candidate))
+        {
+            if (warnIfMissing)
+                StatusMessage = $"⚠️ 找不到路線檔「{fileName}」，已保持未載入狀態";
+            return;
+        }
+
+        try
+        {
+            var pts = DrivingRouteStore.ParseFile(candidate);
+            if (pts.Count >= 2)
+                ApplyRoutePoints(Path.GetFileName(candidate), Path.GetFileName(candidate), pts);
+        }
+        catch (Exception ex)
+        {
+            if (warnIfMissing)
+                StatusMessage = $"⚠️ 讀取路線檔失敗 ({fileName})：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void ImportRideRoute()
+    {
+        DrivingRouteStore.EnsureDirectory();
+        var dlg = new OpenFileDialog
+        {
+            Title = "匯入路線檔案 (.csv / .txt / .asc)",
+            Filter = "路線檔案 (*.csv;*.txt;*.asc;*.ascii)|*.csv;*.txt;*.asc;*.ascii|所有檔案 (*.*)|*.*",
+            InitialDirectory = DrivingRouteStore.RoutesDirectory
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var pts = DrivingRouteStore.ParseFile(dlg.FileName);
+            if (pts.Count < 2)
+            {
+                MessageBox.Show("路線檔有效資料點不足 2 筆，請確認格式為兩欄（秒數, 目標車速 km/h）。", "匯入路線", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            ApplyRoutePoints(Path.GetFileName(dlg.FileName), Path.GetFileName(dlg.FileName), pts);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"匯入路線失敗：{ex.Message}", "匯入路線", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    [RelayCommand]
+    private void StartRideRoute()
+    {
+        if (RideEngine.RoutePoints.Count < 2)
+        {
+            StatusMessage = "⚠️ 請先匯入路線檔或點擊「編輯路線」建立至少 2 筆資料點";
+            return;
+        }
+        IsRideDragLocked = true;
+        RideEngine.Start(DrivingAidMode.RouteAssist, RideCountdownSec);
+        RefreshRideDisplayMetrics();
+        EnsureRideTimerStarted();
+        RideVisualUpdated?.Invoke();
+    }
+
+    [RelayCommand]
+    private void StopRideRoute()
+    {
+        StopRideTimer();
+        RideEngine.Stop();
+        RefreshRideDisplayMetrics();
+        RideVisualUpdated?.Invoke();
+    }
+
+    [RelayCommand]
+    private void ResetRideRoute()
+    {
+        StopRideTimer();
+        RideEngine.ResetRoute();
+        RefreshRideDisplayMetrics();
+        RideVisualUpdated?.Invoke();
+    }
+
+    [RelayCommand]
+    private void StartRideFree()
+    {
+        RideEngine.Start(DrivingAidMode.FreeMeter, RideCountdownSec);
+        RefreshRideDisplayMetrics();
+        EnsureRideTimerStarted();
+    }
+
+    [RelayCommand]
+    private void StopRideFree()
+    {
+        StopRideTimer();
+        RideEngine.Stop();
+        RefreshRideDisplayMetrics();
+    }
+
+    [RelayCommand]
+    private void ResetRideFree()
+    {
+        RideEngine.ResetFreeCalculation();
+        RefreshRideDisplayMetrics();
+        if (RideEngine.RunState == DrivingAidRunState.Idle)
+            StopRideTimer();
+    }
 
     // =========================================================================
     // 定速取值（獨立狀態機與自訂取值清單 SamplingLists\*.json）
@@ -1922,7 +2233,16 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             EnableSamplingPointSpeed = EnableSamplingPointSpeed,
             SamplingPointVarSpeed = SamplingPointVarSpeed,
             SamplingPointTolSpeed = SamplingPointTolSpeed,
-            SamplingPointTolModeSpeedIndex = SamplingPointTolModeSpeedIndex
+            SamplingPointTolModeSpeedIndex = SamplingPointTolModeSpeedIndex,
+            RideSpeedChannel = RideSpeedChannel,
+            RideUpperTolKmh = RideUpperTolKmh,
+            RideLowerTolKmh = RideLowerTolKmh,
+            RideTimeTolSec = Math.Clamp(RideTimeTolSec, 0.0, 5.0),
+            RideCountdownSec = RideCountdownSec,
+            RideDistanceUnitIndex = RideDistanceUnitIndex,
+            RideLastRouteFileName = string.IsNullOrWhiteSpace(RideLastRouteFileName) ? null : RideLastRouteFileName,
+            RideLastTimeColumnName = string.IsNullOrWhiteSpace(RideLastTimeColumnName) ? null : RideLastTimeColumnName,
+            RideLastSpeedColumnName = string.IsNullOrWhiteSpace(RideLastSpeedColumnName) ? null : RideLastSpeedColumnName
         };
 
         foreach (var slot in KpiSlots)
@@ -2203,6 +2523,16 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SamplingPointVarSpeed = profile.SamplingPointVarSpeed ?? string.Empty;
             SamplingPointTolSpeed = profile.SamplingPointTolSpeed.HasValue && profile.SamplingPointTolSpeed.Value >= 0 ? profile.SamplingPointTolSpeed.Value : 2.0;
             SamplingPointTolModeSpeedIndex = profile.SamplingPointTolModeSpeedIndex == 1 ? 1 : 0;
+            RideSpeedChannel = !string.IsNullOrWhiteSpace(profile.RideSpeedChannel) ? profile.RideSpeedChannel : "VehV_v";
+            RideUpperTolKmh = profile.RideUpperTolKmh.HasValue && profile.RideUpperTolKmh.Value >= 0 ? profile.RideUpperTolKmh.Value : 2.0;
+            RideLowerTolKmh = profile.RideLowerTolKmh.HasValue && profile.RideLowerTolKmh.Value >= 0 ? profile.RideLowerTolKmh.Value : 2.0;
+            RideTimeTolSec = profile.RideTimeTolSec.HasValue ? Math.Clamp(profile.RideTimeTolSec.Value, 0.0, 5.0) : 1.0;
+            RideCountdownSec = profile.RideCountdownSec.HasValue ? Math.Clamp(profile.RideCountdownSec.Value, 0, 30) : 5;
+            RideDistanceUnitIndex = profile.RideDistanceUnitIndex == 1 ? 1 : 0;
+            RideLastTimeColumnName = profile.RideLastTimeColumnName ?? string.Empty;
+            RideLastSpeedColumnName = profile.RideLastSpeedColumnName ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(profile.RideLastRouteFileName))
+                TryAutoLoadRouteFile(profile.RideLastRouteFileName, warnIfMissing: true);
             if (profile.SamplingConditions != null && profile.SamplingConditions.Count > 0)
                 ReplaceSamplingConditions(profile.SamplingConditions.Select(SamplingConditionItem.FromProfile));
             else

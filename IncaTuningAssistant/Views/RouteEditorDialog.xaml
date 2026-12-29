@@ -1,0 +1,128 @@
+<Window x:Class="Mse8EcuSimulator.Views.RouteEditorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="路線編輯器（分段指令 / 逐秒明細）"
+        Width="720" Height="560"
+        MinWidth="580" MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="#F4F6F9">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TabControl x:Name="EditorTabs" Grid.Row="0">
+            <!-- 分頁 A：分段指令編輯器 -->
+            <TabItem Header="分段指令">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="115"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,6">
+                        <Button Content="➕ 新增列" Click="OnSegAddClick" Padding="7,3" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="SemiBold"/>
+                        <Button Content="⤵ 插入列" Click="OnSegInsertClick" Padding="7,3" Margin="0,0,4,0"/>
+                        <Button Content="🗑 刪除選取" Click="OnSegDeleteClick" Padding="7,3" Margin="0,0,4,0" Background="#FEE2E2"/>
+                        <Button Content="▲ 上移" Click="OnSegMoveUpClick" Padding="7,3" Margin="0,0,4,0"/>
+                        <Button Content="▼ 下移" Click="OnSegMoveDownClick" Padding="7,3" Margin="0,0,8,0"/>
+                        <Button Content="🔁 由逐秒明細反推" Click="OnInferFromPointsClick" Padding="8,3" Margin="0,0,6,0" Background="#E0E7FF" FontWeight="SemiBold" ToolTip="針對無 .segments.json 的舊檔或外部路線檔，自動合併出停止／定速／加減速分段"/>
+                        <Button Content="⚡ 產生逐秒路線" Click="OnGeneratePerSecondClick" Padding="10,3" Background="#FEF3C7" FontWeight="Bold"/>
+                        <TextBlock x:Name="SegmentHintText" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="8,2,0,0"/>
+                    </WrapPanel>
+
+                    <DataGrid x:Name="SegmentsGrid"
+                              Grid.Row="1"
+                              AutoGenerateColumns="False"
+                              CanUserAddRows="False"
+                              CanUserDeleteRows="False"
+                              CanUserSortColumns="False"
+                              SelectionMode="Single"
+                              CellEditEnding="OnSegmentCellEditEnding"
+                              FontFamily="Consolas"
+                              Typography.NumeralAlignment="Tabular"
+                              FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="動作類型" Width="150">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <ComboBox SelectedIndex="{Binding ActionIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  FontSize="11.5" Padding="4,1" SelectionChanged="OnSegmentActionChanged">
+                                            <ComboBoxItem Content="停止 (0 km/h)"/>
+                                            <ComboBoxItem Content="定速維持"/>
+                                            <ComboBoxItem Content="加減速至"/>
+                                        </ComboBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="持續秒數 (s)" Binding="{Binding DurationSec, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                            <DataGridTextColumn Header="目標車速 (km/h)" Binding="{Binding TargetSpeedKmh, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- 迷你路線預覽圖 -->
+                    <Border Grid.Row="2" Background="#0F172A" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Margin="0,6,0,0" Padding="8,6">
+                        <DockPanel>
+                            <TextBlock x:Name="MiniPreviewTitle" DockPanel.Dock="Top" Text="迷你路線預覽" Foreground="#94A3B8" FontFamily="Consolas" FontSize="10.5" Margin="0,0,0,4"/>
+                            <Canvas x:Name="MiniPreviewCanvas" SizeChanged="OnMiniPreviewSizeChanged" ClipToBounds="True">
+                                <Polygon x:Name="MiniPreviewFill" Fill="#4422C55E"/>
+                                <Polyline x:Name="MiniPreviewLine" Stroke="#4ADE80" StrokeThickness="2"/>
+                            </Canvas>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- 分頁 B：逐秒明細編輯器 -->
+            <TabItem Header="逐秒明細">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
+                        <Button Content="➕ 新增列" Click="OnAddRowClick" Padding="7,3" Margin="0,0,4,0" Background="#DBEAFE" FontWeight="SemiBold"/>
+                        <Button Content="⤵ 插入列" Click="OnInsertRowClick" Padding="7,3" Margin="0,0,4,0"/>
+                        <Button Content="🗑 刪除選取" Click="OnDeleteRowClick" Padding="7,3" Margin="0,0,4,0" Background="#FEE2E2"/>
+                        <Button Content="⇅ 依秒數排序" Click="OnSortClick" Padding="7,3" Margin="0,0,8,0"/>
+                        <Button Content="📂 匯入" Click="OnImportClick" Padding="7,3" Margin="0,0,4,0"/>
+                        <Button Content="💾 儲存 (.csv/.txt)" Click="OnSaveClick" Padding="7,3" Background="#DCFCE7" FontWeight="SemiBold"/>
+                    </WrapPanel>
+
+                    <DataGrid x:Name="RouteGrid"
+                              Grid.Row="1"
+                              AutoGenerateColumns="False"
+                              CanUserAddRows="True"
+                              CanUserDeleteRows="True"
+                              CanUserSortColumns="False"
+                              SelectionMode="Single"
+                              CellEditEnding="OnCellEditEnding"
+                              FontFamily="Consolas"
+                              Typography.NumeralAlignment="Tabular"
+                              FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="秒數 (s)" Binding="{Binding TimeSec, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                            <DataGridTextColumn Header="目標車速 (km/h)" Binding="{Binding TargetSpeedKmh, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <DockPanel Grid.Row="1" Margin="0,8,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="✔ 套用至路線輔助" Click="OnApplyClick" Padding="10,4" Margin="0,0,6,0" Background="#DCFCE7" FontWeight="Bold"/>
+                <Button Content="取消" Click="OnCancelClick" Padding="8,4"/>
+            </StackPanel>
+            <TextBlock x:Name="SummaryText"
+                       VerticalAlignment="Center"
+                       FontFamily="Consolas"
+                       Typography.NumeralAlignment="Tabular"
+                       FontSize="11.5"
+                       Foreground="#334155"/>
+        </DockPanel>
+    </Grid>
+</Window>

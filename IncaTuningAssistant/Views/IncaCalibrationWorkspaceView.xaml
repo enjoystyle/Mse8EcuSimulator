@@ -539,6 +539,21 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
+                                <Button Content="輔助騎乘" Command="{Binding SelectNavTabCommand}" CommandParameter="6" HorizontalContentAlignment="Left" Padding="8,5" Margin="0,0,0,2" BorderThickness="0">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Foreground" Value="#1E293B"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedWorkspaceTabIndex}" Value="6">
+                                                    <Setter Property="Background" Value="#DBEAFE"/>
+                                                    <Setter Property="Foreground" Value="#1D4ED8"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                             </StackPanel>
                         </ScrollViewer>
                     </DockPanel>
@@ -1955,6 +1970,209 @@
                                   FontFamily="Consolas"
                                   Typography.NumeralAlignment="Tabular"
                                   FontSize="11.5"/>
+                    </Grid>
+                </TabItem>
+
+                <!-- 分頁 7：輔助騎乘（HORIBA CRSD-7000 路線輔助 + 自由計量；支援彈出獨立視窗） -->
+                <TabItem Header="輔助騎乘">
+                    <Grid x:Name="RideAssistHostContainer" Margin="6">
+                        <Border x:Name="RideAssistPoppedPlaceholder"
+                                Visibility="Collapsed"
+                                Background="#F8FAFC"
+                                BorderBrush="#CBD5E1"
+                                BorderThickness="1"
+                                CornerRadius="6">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <TextBlock Text="輔助騎乘已於獨立視窗顯示" FontSize="16" FontWeight="Bold" Foreground="#334155" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+                                <Button Content="↙ 收回主畫面" Click="OnPopInRideAssistClick" Padding="14,6" Background="#DBEAFE" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Grid x:Name="RideAssistContentRoot">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- 頂部共用設定列 -->
+                            <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,6">
+                                <DockPanel>
+                                    <Button x:Name="RidePopOutButton"
+                                            DockPanel.Dock="Right"
+                                            Content="↗ 彈出獨立視窗"
+                                            Click="OnPopOutRideAssistClick"
+                                            Padding="8,2"
+                                            Margin="8,0,0,0"
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Background="#E0F2FE"
+                                            BorderBrush="#93C5FD"
+                                            ToolTip="將輔助騎乘移至獨立可調整大小與最大化的視窗（適合副螢幕）"/>
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="模式：" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,4,0"/>
+                                <ComboBox SelectedIndex="{Binding RideModeIndex}" Width="125" Margin="0,0,14,0" FontSize="11.5" Padding="5,2">
+                                    <ComboBoxItem Content="路線輔助模式"/>
+                                    <ComboBoxItem Content="自由計量模式"/>
+                                </ComboBox>
+
+                                <TextBlock Text="車速訊號：" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,4,0"/>
+                                <views:ChannelSearchComboBox AllChannels="{Binding KpiChannelOptions}"
+                                                             SelectedChannelName="{Binding RideSpeedChannel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                             Width="155"
+                                                             Margin="0,0,14,0"/>
+
+                                <TextBlock Text="倒數秒數：" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,4,0"/>
+                                <TextBox Text="{Binding RideCountdownSec, UpdateSourceTrigger=PropertyChanged}" Width="40" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" Padding="4,2" Margin="0,0,4,0"/>
+                                <TextBlock Text="s (0~30)" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="0,0,14,0"/>
+
+                                <TextBlock Text="距離單位：" VerticalAlignment="Center" FontSize="11.5" Margin="0,0,4,0"/>
+                                <ComboBox SelectedIndex="{Binding RideDistanceUnitIndex}" Width="72" FontSize="11.5" Padding="5,2">
+                                    <ComboBoxItem Content="km"/>
+                                    <ComboBoxItem Content="m"/>
+                                </ComboBox>
+
+                                <Border Background="#E2E8F0" CornerRadius="3" Padding="8,2" Margin="14,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding RideRunStateText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="11.5" Foreground="#1E293B"/>
+                                </Border>
+                                </WrapPanel>
+                                </DockPanel>
+                            </Border>
+
+                        <!-- 模式 A：路線輔助模式 -->
+                        <Grid Grid.Row="1" Visibility="{Binding IsRideRouteMode, Converter={StaticResource BoolToVis}}">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*" MinHeight="280"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- 路線控制列 -->
+                            <Border Grid.Row="0" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,0,0,5">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="{Binding RideDragLockButtonText}"
+                                                Command="{Binding ToggleRideDragLockCommand}"
+                                                Padding="8,3" Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold"
+                                                Background="#FEF3C7"
+                                                ToolTip="解鎖後可在圖表上下拖曳或點擊左側縮圖跳轉時間；鎖定後執行將從停留秒數接續"/>
+                                        <Button Content="▶ 執行" Command="{Binding StartRideRouteCommand}" Padding="10,3" Margin="0,0,4,0" Background="#DCFCE7" FontWeight="Bold"/>
+                                        <Button Content="⏹ 停止" Command="{Binding StopRideRouteCommand}" Padding="9,3" Margin="0,0,4,0" Background="#FEE2E2" FontWeight="SemiBold"/>
+                                        <Button Content="↺ 重置" Command="{Binding ResetRideRouteCommand}" Padding="9,3"/>
+                                    </StackPanel>
+
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="📂 匯入路線" Click="OnImportRideRouteClick" Padding="7,2" Margin="0,0,4,0" Background="#DBEAFE" FontSize="11" FontWeight="SemiBold"/>
+                                        <Button Content="✏ 編輯路線" Click="OnOpenRouteEditorClick" Padding="7,2" Margin="0,0,8,0" FontSize="11"/>
+                                        <TextBlock Text="{Binding RideRouteName}" VerticalAlignment="Center" FontFamily="Consolas" FontSize="11" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,12,0"/>
+
+                                        <TextBlock Text="上限 +" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                        <TextBox Text="{Binding RideUpperTolKmh, UpdateSourceTrigger=PropertyChanged}" Width="40" FontFamily="Consolas" Padding="3,1" Margin="0,0,6,0"/>
+                                        <TextBlock Text="下限 -" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                        <TextBox Text="{Binding RideLowerTolKmh, UpdateSourceTrigger=PropertyChanged}" Width="40" FontFamily="Consolas" Padding="3,1" Margin="0,0,4,0"/>
+                                        <TextBlock Text="km/h" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="0,0,8,0"/>
+
+                                        <TextBlock Text="時間 ±" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                        <TextBox Text="{Binding RideTimeTolSec, UpdateSourceTrigger=PropertyChanged}" Width="38" FontFamily="Consolas" Padding="3,1" Margin="0,0,2,0" ToolTip="時間容許誤差 (± 秒，0~5s；0 表示純速度誤差)"/>
+                                        <TextBlock Text="s" VerticalAlignment="Center" FontSize="10.5" Foreground="#64748B" Margin="0,0,10,0"/>
+
+                                        <TextBlock Text="速軸上限:" VerticalAlignment="Center" FontSize="11" Margin="0,0,2,0"/>
+                                        <TextBox Text="{Binding RideSpeedMaxManual, UpdateSourceTrigger=PropertyChanged}" Width="42" FontFamily="Consolas" Padding="3,1" Margin="0,0,10,0" ToolTip="0 表示依路線最高車速自動擴展"/>
+
+                                        <CheckBox Content="全路線檢視" IsChecked="{Binding RideShowFullRouteView}" VerticalAlignment="Center" FontSize="11" ToolTip="勾選檢視整條路線；取消勾選為跟車 23 秒視窗"/>
+                                    </WrapPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <!-- 中央：仿 HORIBA 直向捲動圖表（左全路線縮圖 + 右 23 秒主視窗） -->
+                            <Border Grid.Row="1" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+                                <views:HoribaDrivingAidControl x:Name="HoribaDrivingChart"/>
+                            </Border>
+
+                            <!-- 底部 KPI 數據列 -->
+                            <Border Grid.Row="2" Background="#0F172A" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" Padding="10,6" Margin="0,5,0,0">
+                                <StackPanel>
+                                    <UniformGrid Columns="5" Rows="1" Margin="0,0,0,4">
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="實際 / 目標車速" Foreground="#94A3B8" FontSize="10.5"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding RideActualSpeedText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="16" Foreground="#38BDF8"/>
+                                                <TextBlock Text=" / " FontFamily="Consolas" FontSize="14" Foreground="#64748B" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding RideTargetSpeedText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="14" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="理論總距離 / 實際累積" Foreground="#94A3B8" FontSize="10.5"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding RideTheoreticalDistText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="14" Foreground="#E2E8F0"/>
+                                                <TextBlock Text=" / " FontFamily="Consolas" FontSize="13" Foreground="#64748B"/>
+                                                <TextBlock Text="{Binding RideActualDistText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="14" Foreground="#4ADE80"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="絕對軌跡誤差（累加）" Foreground="#94A3B8" FontSize="10.5"/>
+                                            <TextBlock Text="{Binding RideAbsErrorDistText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="15" Foreground="#FACC15"/>
+                                        </StackPanel>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="超出上下限時間" Foreground="#94A3B8" FontSize="10.5"/>
+                                            <TextBlock Text="{Binding RideOutOfBoundsSecText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="15" Foreground="#F87171"/>
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="超出時累積距離" Foreground="#94A3B8" FontSize="10.5"/>
+                                            <TextBlock Text="{Binding RideOutOfBoundsDistText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="15" Foreground="#FB923C"/>
+                                        </StackPanel>
+                                    </UniformGrid>
+                                    <TextBlock Text="{Binding RideTimeSummaryText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontSize="11.5" Foreground="#CBD5E1"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- 模式 B：自由計量模式 -->
+                        <Border Grid.Row="1"
+                                Visibility="{Binding IsRideFreeMode, Converter={StaticResource BoolToVis}}"
+                                Background="#0F172A"
+                                BorderBrush="#334155"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="24">
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="620">
+                                <TextBlock Text="自由計量模式（無路線）" FontSize="18" FontWeight="Bold" Foreground="#E2E8F0" HorizontalAlignment="Center" Margin="0,0,0,6"/>
+                                <TextBlock Text="{Binding FreeCountdownHintText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontSize="20" FontWeight="Bold" Foreground="#FACC15" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+
+                                <UniformGrid Columns="2" Rows="2" Margin="0,0,0,22">
+                                    <Border Background="#1E293B" CornerRadius="6" Padding="16,12" Margin="6">
+                                        <StackPanel>
+                                            <TextBlock Text="目前車速" Foreground="#94A3B8" FontSize="12"/>
+                                            <TextBlock Text="{Binding FreeCurrentSpeedText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="34" Foreground="#38BDF8"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="#1E293B" CornerRadius="6" Padding="16,12" Margin="6">
+                                        <StackPanel>
+                                            <TextBlock Text="累積距離" Foreground="#94A3B8" FontSize="12"/>
+                                            <TextBlock Text="{Binding FreeDistanceText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="34" Foreground="#4ADE80"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="#1E293B" CornerRadius="6" Padding="16,12" Margin="6">
+                                        <StackPanel>
+                                            <TextBlock Text="經過時間" Foreground="#94A3B8" FontSize="12"/>
+                                            <TextBlock Text="{Binding FreeElapsedText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="34" Foreground="#E2E8F0"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Background="#1E293B" CornerRadius="6" Padding="16,12" Margin="6">
+                                        <StackPanel>
+                                            <TextBlock Text="平均車速" Foreground="#94A3B8" FontSize="12"/>
+                                            <TextBlock Text="{Binding FreeAvgSpeedText}" FontFamily="Consolas" Typography.NumeralAlignment="Tabular" FontWeight="Bold" FontSize="34" Foreground="#FACC15"/>
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <Button Content="▶ 執行" Command="{Binding StartRideFreeCommand}" Padding="20,8" Margin="0,0,10,0" Background="#DCFCE7" FontSize="14" FontWeight="Bold"/>
+                                    <Button Content="⏹ 結束" Command="{Binding StopRideFreeCommand}" Padding="20,8" Margin="0,0,10,0" Background="#FEE2E2" FontSize="14" FontWeight="Bold"/>
+                                    <Button Content="↺ 重置計算" Command="{Binding ResetRideFreeCommand}" Padding="20,8" FontSize="14" FontWeight="SemiBold"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        </Grid>
                     </Grid>
                 </TabItem>
             </TabControl>

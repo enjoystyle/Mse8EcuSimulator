@@ -2298,6 +2298,11 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                             activePollNames.Add(v.Trim());
                     }
                 }
+                if (SelectedWorkspaceTabIndex == 6 || IsRideRunningOrCountdown)
+                {
+                    if (!string.IsNullOrWhiteSpace(RideSpeedChannel))
+                        activePollNames.Add(RideSpeedChannel.Trim());
+                }
             }
 
             pollSignalCount = activePollNames.Count;
@@ -2608,6 +2613,13 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
                 ProcessSteadySamplingTick(TryReadChannel);
             }
 
+            if (SelectedWorkspaceTabIndex == 6 || IsRideRunningOrCountdown)
+            {
+                double? liveSpd = TryReadChannel(RideSpeedChannel);
+                if (liveSpd.HasValue)
+                    UpdateRideLiveSpeed(liveSpd.Value);
+            }
+
             var snap = SimulationSnapshot.FromState(_incaLiveState);
             ApplySnapshotToUi(snap);
             if (IsScopeChartEnabled)
@@ -2715,6 +2727,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     public override void Dispose()
     {
+        StopRideTimer();
         _incaPollTimer.Stop();
         _incaTarget.Dispose();
     }

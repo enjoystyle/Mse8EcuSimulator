@@ -20,6 +20,9 @@
                     CornerRadius="4"
                     Padding="3,1.5"
                     Margin="1.5"
+                    MinWidth="0"
+                    HorizontalAlignment="Stretch"
+                    ClipToBounds="True"
                     AllowDrop="True"
                     DragEnter="KpiCard_DragEnter"
                     DragOver="KpiCard_DragOver"
@@ -86,12 +89,15 @@
                             Visibility="Collapsed"
                             IsHitTestVisible="False"
                             Panel.ZIndex="10"/>
-                    <Grid>
+                    <Grid MinWidth="0" HorizontalAlignment="Stretch" ClipToBounds="True">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
                         <ComboBox Grid.Row="0"
+                                  MinWidth="0"
+                                  HorizontalAlignment="Stretch"
+                                  ClipToBounds="True"
                                   ItemsSource="{Binding AvailableOptionsView}"
                                   SelectedValue="{Binding SelectedChannelName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   SelectedValuePath="Name"
@@ -116,9 +122,11 @@
                         </ComboBox.ItemsPanel>
                         <ComboBox.Template>
                             <ControlTemplate TargetType="ComboBox">
-                                <Grid>
+                                <Grid MinWidth="0" HorizontalAlignment="Stretch">
                                     <ToggleButton Name="ToggleButton"
                                                   Focusable="False"
+                                                  MinWidth="0"
+                                                  HorizontalAlignment="Stretch"
                                                   IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                                                   ClickMode="Press"
                                                   Background="#FFFFFF"
@@ -126,14 +134,16 @@
                                                   BorderThickness="1"
                                                   HorizontalContentAlignment="Stretch"
                                                   Padding="3,1">
-                                        <Grid>
+                                        <Grid MinWidth="0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="12"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Grid.Column="0"
+                                                       MinWidth="0"
                                                        Text="{Binding SelectedDisplayLabel}"
                                                        TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding Title}"
                                                        VerticalAlignment="Center"
                                                        FontWeight="SemiBold"/>
                                             <Path Grid.Column="1" Data="M 0 0 L 4 4 L 8 0 Z"
@@ -147,7 +157,8 @@
                                            AllowsTransparency="True"
                                            Focusable="False"
                                            PopupAnimation="Slide">
-                                        <Border MinWidth="280"
+                                        <Border MinWidth="320"
+                                                MaxWidth="520"
                                                 MaxHeight="{TemplateBinding MaxDropDownHeight}"
                                                 Background="#FFFFFF"
                                                 BorderBrush="#3B82F6"
@@ -344,7 +355,7 @@
                     </Border>
                 </Popup>
             </Grid>
-            <Grid x:Name="MonitorCardsHost" SizeChanged="OnMonitorCardsHostSizeChanged">
+            <Grid x:Name="MonitorCardsHost" HorizontalAlignment="Stretch" ClipToBounds="True" SizeChanged="OnMonitorCardsHostSizeChanged">
                 <Grid.RowDefinitions>
                     <RowDefinition x:Name="MonitorRow1Def" Height="1*"/>
                     <RowDefinition x:Name="MonitorRow23Def" Height="0"/>

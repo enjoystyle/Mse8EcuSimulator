@@ -733,6 +733,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [ObservableProperty] private string _rideOutOfBoundsSecText = "0.0 sec";
     [ObservableProperty] private string _rideOutOfBoundsDistText = "0.000 km";
     [ObservableProperty] private string _rideTimeSummaryText = "總共 0.0s ｜ 經過 0.0s ｜ 剩餘 0.0s";
+    [ObservableProperty] private string _rideTimeCompactText = "0.0 / 0.0 / 0.0 s";
 
     [ObservableProperty] private string _freeCurrentSpeedText = "0.00 km/h";
     [ObservableProperty] private string _freeDistanceText = "0.000 km";
@@ -750,12 +751,22 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     }
 
     partial void OnRideDistanceUnitIndexChanged(int value) => RefreshRideDisplayMetrics();
-    partial void OnRideUpperTolKmhChanged(double value) => RideVisualUpdated?.Invoke();
-    partial void OnRideLowerTolKmhChanged(double value) => RideVisualUpdated?.Invoke();
+    partial void OnRideUpperTolKmhChanged(double value)
+    {
+        double r = Math.Round(Math.Max(0.0, value), 1);
+        if (Math.Abs(value - r) > 1e-9) { RideUpperTolKmh = r; return; }
+        RideVisualUpdated?.Invoke();
+    }
+    partial void OnRideLowerTolKmhChanged(double value)
+    {
+        double r = Math.Round(Math.Max(0.0, value), 1);
+        if (Math.Abs(value - r) > 1e-9) { RideLowerTolKmh = r; return; }
+        RideVisualUpdated?.Invoke();
+    }
     partial void OnRideTimeTolSecChanged(double value)
     {
-        if (value < 0.0) { RideTimeTolSec = 0.0; return; }
-        if (value > 5.0) { RideTimeTolSec = 5.0; return; }
+        double r = Math.Round(Math.Clamp(value, 0.0, 5.0), 1);
+        if (Math.Abs(value - r) > 1e-9) { RideTimeTolSec = r; return; }
         RideVisualUpdated?.Invoke();
     }
     partial void OnRideSpeedMaxManualChanged(double value) => RideVisualUpdated?.Invoke();
@@ -842,6 +853,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         RideOutOfBoundsSecText = $"{RideEngine.OutOfBoundsSec:F1} sec";
         RideOutOfBoundsDistText = FormatRideDistance(RideEngine.OutOfBoundsDistanceMeters);
         RideTimeSummaryText = $"總共 {RideEngine.TotalRouteSec:F1}s ｜ 經過 {RideEngine.ElapsedSec:F1}s ｜ 剩餘 {RideEngine.RemainingSec:F1}s";
+        RideTimeCompactText = $"{RideEngine.TotalRouteSec:F1} / {RideEngine.ElapsedSec:F1} / {RideEngine.RemainingSec:F1} s";
 
         FreeCurrentSpeedText = $"{RideEngine.CurrentActualSpeedKmh:F2} km/h";
         FreeDistanceText = FormatRideDistance(RideEngine.FreeDistanceMeters);
@@ -2235,9 +2247,9 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SamplingPointTolSpeed = SamplingPointTolSpeed,
             SamplingPointTolModeSpeedIndex = SamplingPointTolModeSpeedIndex,
             RideSpeedChannel = RideSpeedChannel,
-            RideUpperTolKmh = RideUpperTolKmh,
-            RideLowerTolKmh = RideLowerTolKmh,
-            RideTimeTolSec = Math.Clamp(RideTimeTolSec, 0.0, 5.0),
+            RideUpperTolKmh = Math.Round(Math.Max(0.0, RideUpperTolKmh), 1),
+            RideLowerTolKmh = Math.Round(Math.Max(0.0, RideLowerTolKmh), 1),
+            RideTimeTolSec = Math.Round(Math.Clamp(RideTimeTolSec, 0.0, 5.0), 1),
             RideCountdownSec = RideCountdownSec,
             RideDistanceUnitIndex = RideDistanceUnitIndex,
             RideLastRouteFileName = string.IsNullOrWhiteSpace(RideLastRouteFileName) ? null : RideLastRouteFileName,
@@ -2524,9 +2536,9 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             SamplingPointTolSpeed = profile.SamplingPointTolSpeed.HasValue && profile.SamplingPointTolSpeed.Value >= 0 ? profile.SamplingPointTolSpeed.Value : 2.0;
             SamplingPointTolModeSpeedIndex = profile.SamplingPointTolModeSpeedIndex == 1 ? 1 : 0;
             RideSpeedChannel = !string.IsNullOrWhiteSpace(profile.RideSpeedChannel) ? profile.RideSpeedChannel : "VehV_v";
-            RideUpperTolKmh = profile.RideUpperTolKmh.HasValue && profile.RideUpperTolKmh.Value >= 0 ? profile.RideUpperTolKmh.Value : 2.0;
-            RideLowerTolKmh = profile.RideLowerTolKmh.HasValue && profile.RideLowerTolKmh.Value >= 0 ? profile.RideLowerTolKmh.Value : 2.0;
-            RideTimeTolSec = profile.RideTimeTolSec.HasValue ? Math.Clamp(profile.RideTimeTolSec.Value, 0.0, 5.0) : 1.0;
+            RideUpperTolKmh = profile.RideUpperTolKmh.HasValue && profile.RideUpperTolKmh.Value >= 0 ? Math.Round(profile.RideUpperTolKmh.Value, 1) : 2.0;
+            RideLowerTolKmh = profile.RideLowerTolKmh.HasValue && profile.RideLowerTolKmh.Value >= 0 ? Math.Round(profile.RideLowerTolKmh.Value, 1) : 2.0;
+            RideTimeTolSec = profile.RideTimeTolSec.HasValue ? Math.Round(Math.Clamp(profile.RideTimeTolSec.Value, 0.0, 5.0), 1) : 1.0;
             RideCountdownSec = profile.RideCountdownSec.HasValue ? Math.Clamp(profile.RideCountdownSec.Value, 0, 30) : 5;
             RideDistanceUnitIndex = profile.RideDistanceUnitIndex == 1 ? 1 : 0;
             RideLastTimeColumnName = profile.RideLastTimeColumnName ?? string.Empty;

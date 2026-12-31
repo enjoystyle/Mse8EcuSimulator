@@ -216,4 +216,25 @@ public sealed class WorkspaceLayoutProfile
     public string? RideLastRouteFileName { get; set; }
     public string? RideLastTimeColumnName { get; set; }
     public string? RideLastSpeedColumnName { get; set; }
+
+    // 10b. 輔助騎乘外觀與訊號取樣／平滑濾波設定（選填，相容舊版配置檔）
+    public string? RidePanelBgColor { get; set; }
+    public string? RideGridColor { get; set; }
+    public double? RideGridWidth { get; set; }
+    public string? RideTargetColor { get; set; }
+    public double? RideTargetWidth { get; set; }
+    public string? RideToleranceColor { get; set; }
+    public double? RideToleranceWidth { get; set; }
+    public string? RideTrailInColor { get; set; }
+    public double? RideTrailInWidth { get; set; }
+    public string? RideBaselineColor { get; set; }
+    public double? RideBaselineWidth { get; set; }
+    public string? RideOverviewFillColor { get; set; }
+    public string? RideOverviewWindowColor { get; set; }
+    public bool? RidePriorityPollEnabled { get; set; }
+    public int? RidePriorityPollIntervalMs { get; set; }
+    public int? RideSpeedFilterMode { get; set; }
+    public int? RideSmaWindow { get; set; }
+    public double? RideEmaAlpha { get; set; }
+    public bool? RideApplyFilterToStats { get; set; }
 }

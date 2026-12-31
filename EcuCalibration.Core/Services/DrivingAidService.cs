@@ -23,6 +23,213 @@ public enum DrivingAidRunState
     Stopped
 }
 
+public enum SpeedFilterMode
+{
+    Off = 0,
+    Sma = 1,
+    Ema = 2
+}
+
+/// <summary>
+/// 輔助騎乘輸入車速平滑濾波器（純記憶體運算，無配置環形緩衝區）。
+/// </summary>
+public sealed class DrivingSpeedFilter
+{
+    private const int MaxWindow = 10;
+    private readonly double[] _ring = new double[MaxWindow];
+    private int _ringHead;
+    private int _ringCount;
+    private double _ringSum;
+
+    private bool _hasEma;
+    private double _emaValue;
+
+    public void Reset()
+    {
+        Array.Clear(_ring, 0, _ring.Length);
+        _ringHead = 0;
+        _ringCount = 0;
+        _ringSum = 0.0;
+        _hasEma = false;
+        _emaValue = 0.0;
+    }
+
+    public double Filter(double rawValue, SpeedFilterMode mode, int smaWindow, double emaAlpha)
+    {
+        double v = Math.Max(0.0, rawValue);
+        if (mode == SpeedFilterMode.Off)
+            return v;
+
+        if (mode == SpeedFilterMode.Sma)
+        {
+            int win = Math.Clamp(smaWindow, 2, MaxWindow);
+            if (_ringCount >= win)
+            {
+                // 若視窗縮小過，安全重算總和
+                if (_ringCount > win)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < win - 1; i++)
+                    {
+                        int idx = (_ringHead - 1 - i + MaxWindow) % MaxWindow;
+                        sum += _ring[idx];
+                    }
+                    _ringSum = sum;
+                    _ringCount = win - 1;
+                }
+                else
+                {
+                    int oldestIdx = (_ringHead - win + MaxWindow) % MaxWindow;
+                    _ringSum -= _ring[oldestIdx];
+                    _ringCount--;
+                }
+            }
+
+            _ring[_ringHead] = v;
+            _ringHead = (_ringHead + 1) % MaxWindow;
+            _ringCount++;
+            _ringSum += v;
+            return _ringCount > 0 ? Math.Max(0.0, _ringSum / _ringCount) : v;
+        }
+
+        // EMA
+        double alpha = Math.Clamp(emaAlpha, 0.10, 1.00);
+        if (!_hasEma)
+        {
+            _emaValue = v;
+            _hasEma = true;
+        }
+        else
+        {
+            _emaValue = alpha * v + (1.0 - alpha) * _emaValue;
+        }
+        return Math.Max(0.0, _emaValue);
+    }
+}
+
+/// <summary>
+/// 輔助騎乘圖表外觀與訊號取樣／平滑濾波設定（預設值與現況完全一致）。
+/// </summary>
+public sealed class DrivingAidStyleSettings
+{
+    public const string DefaultPanelBgColor = "#111B2E";
+    public const string DefaultGridColor = "#5564748B";
+    public const double DefaultGridWidth = 1.0;
+    public const string DefaultTargetColor = "#FFFFFF";
+    public const double DefaultTargetWidth = 2.5;
+    public const string DefaultToleranceColor = "#EF4444";
+    public const double DefaultToleranceWidth = 2.0;
+    public const string DefaultTrailInColor = "#38BDF8";
+    public const double DefaultTrailInWidth = 2.2;
+    public const string DefaultBaselineColor = "#FACC15";
+    public const double DefaultBaselineWidth = 1.8;
+    public const string DefaultOverviewFillColor = "#6622C55E";
+    public const string DefaultOverviewWindowColor = "#38BDF8";
+
+    // 圖表外觀
+    public string PanelBgColor { get; set; } = DefaultPanelBgColor;
+    public string GridColor { get; set; } = DefaultGridColor;
+    public double GridWidth { get; set; } = DefaultGridWidth;
+    public string TargetColor { get; set; } = DefaultTargetColor;
+    public double TargetWidth { get; set; } = DefaultTargetWidth;
+    public string ToleranceColor { get; set; } = DefaultToleranceColor;
+    public double ToleranceWidth { get; set; } = DefaultToleranceWidth;
+    public string TrailInColor { get; set; } = DefaultTrailInColor;
+    public double TrailInWidth { get; set; } = DefaultTrailInWidth;
+    public string BaselineColor { get; set; } = DefaultBaselineColor;
+    public double BaselineWidth { get; set; } = DefaultBaselineWidth;
+    public string OverviewFillColor { get; set; } = DefaultOverviewFillColor;
+    public string OverviewWindowColor { get; set; } = DefaultOverviewWindowColor;
+
+    // 訊號與取樣
+    public bool PriorityPollEnabled { get; set; } = false;
+    public int PriorityPollIntervalMs { get; set; } = 0; // 0=預設, 50/30/20
+    public SpeedFilterMode SpeedFilterMode { get; set; } = SpeedFilterMode.Off;
+    public int SmaWindow { get; set; } = 4;
+    public double EmaAlpha { get; set; } = 0.50;
+    public bool ApplyFilterToStats { get; set; } = false;
+
+    public void ResetToDefaults()
+    {
+        PanelBgColor = DefaultPanelBgColor;
+        GridColor = DefaultGridColor;
+        GridWidth = DefaultGridWidth;
+        TargetColor = DefaultTargetColor;
+        TargetWidth = DefaultTargetWidth;
+        ToleranceColor = DefaultToleranceColor;
+        ToleranceWidth = DefaultToleranceWidth;
+        TrailInColor = DefaultTrailInColor;
+        TrailInWidth = DefaultTrailInWidth;
+        BaselineColor = DefaultBaselineColor;
+        BaselineWidth = DefaultBaselineWidth;
+        OverviewFillColor = DefaultOverviewFillColor;
+        OverviewWindowColor = DefaultOverviewWindowColor;
+        PriorityPollEnabled = false;
+        PriorityPollIntervalMs = 0;
+        SpeedFilterMode = SpeedFilterMode.Off;
+        SmaWindow = 4;
+        EmaAlpha = 0.50;
+        ApplyFilterToStats = false;
+    }
+
+    public void Normalize()
+    {
+        PanelBgColor = string.IsNullOrWhiteSpace(PanelBgColor) ? DefaultPanelBgColor : PanelBgColor.Trim();
+        GridColor = string.IsNullOrWhiteSpace(GridColor) ? DefaultGridColor : GridColor.Trim();
+        TargetColor = string.IsNullOrWhiteSpace(TargetColor) ? DefaultTargetColor : TargetColor.Trim();
+        ToleranceColor = string.IsNullOrWhiteSpace(ToleranceColor) ? DefaultToleranceColor : ToleranceColor.Trim();
+        TrailInColor = string.IsNullOrWhiteSpace(TrailInColor) ? DefaultTrailInColor : TrailInColor.Trim();
+        BaselineColor = string.IsNullOrWhiteSpace(BaselineColor) ? DefaultBaselineColor : BaselineColor.Trim();
+        OverviewFillColor = string.IsNullOrWhiteSpace(OverviewFillColor) ? DefaultOverviewFillColor : OverviewFillColor.Trim();
+        OverviewWindowColor = string.IsNullOrWhiteSpace(OverviewWindowColor) ? DefaultOverviewWindowColor : OverviewWindowColor.Trim();
+
+        GridWidth = ClampWidth(GridWidth, DefaultGridWidth);
+        TargetWidth = ClampWidth(TargetWidth, DefaultTargetWidth);
+        ToleranceWidth = ClampWidth(ToleranceWidth, DefaultToleranceWidth);
+        TrailInWidth = ClampWidth(TrailInWidth, DefaultTrailInWidth);
+        BaselineWidth = ClampWidth(BaselineWidth, DefaultBaselineWidth);
+
+        PriorityPollIntervalMs = PriorityPollIntervalMs switch
+        {
+            20 or 30 or 50 => PriorityPollIntervalMs,
+            _ => 0
+        };
+        if (!Enum.IsDefined(typeof(SpeedFilterMode), SpeedFilterMode))
+            SpeedFilterMode = SpeedFilterMode.Off;
+        SmaWindow = Math.Clamp(SmaWindow, 2, 10);
+        EmaAlpha = double.IsFinite(EmaAlpha) ? Math.Round(Math.Clamp(EmaAlpha, 0.10, 1.00), 2) : 0.50;
+    }
+
+    private static double ClampWidth(double w, double fallback) =>
+        double.IsFinite(w) && w > 0 ? Math.Round(Math.Clamp(w, 0.5, 6.0), 1) : fallback;
+
+    public DrivingAidStyleSettings Clone() => (DrivingAidStyleSettings)MemberwiseClone();
+
+    public void CopyFrom(DrivingAidStyleSettings other)
+    {
+        PanelBgColor = other.PanelBgColor;
+        GridColor = other.GridColor;
+        GridWidth = other.GridWidth;
+        TargetColor = other.TargetColor;
+        TargetWidth = other.TargetWidth;
+        ToleranceColor = other.ToleranceColor;
+        ToleranceWidth = other.ToleranceWidth;
+        TrailInColor = other.TrailInColor;
+        TrailInWidth = other.TrailInWidth;
+        BaselineColor = other.BaselineColor;
+        BaselineWidth = other.BaselineWidth;
+        OverviewFillColor = other.OverviewFillColor;
+        OverviewWindowColor = other.OverviewWindowColor;
+        PriorityPollEnabled = other.PriorityPollEnabled;
+        PriorityPollIntervalMs = other.PriorityPollIntervalMs;
+        SpeedFilterMode = other.SpeedFilterMode;
+        SmaWindow = other.SmaWindow;
+        EmaAlpha = other.EmaAlpha;
+        ApplyFilterToStats = other.ApplyFilterToStats;
+        Normalize();
+    }
+}
+
 public sealed partial class DrivingRoutePoint : ObservableObject
 {
     [ObservableProperty] private double _timeSec;
@@ -556,6 +763,7 @@ public sealed class DrivingAidEngine
     public double RemainingSec => Math.Max(0.0, TotalRouteSec - ElapsedSec);
 
     public double CurrentActualSpeedKmh { get; private set; }
+    public double CurrentDisplaySpeedKmh { get; private set; }
     public double CurrentTargetSpeedKmh { get; private set; }
     public bool IsOutOfBounds { get; private set; }
 
@@ -660,15 +868,18 @@ public sealed class DrivingAidEngine
             RunState = DrivingAidRunState.Idle;
     }
 
-    public void UpdateIdlePreviewSpeed(double actualSpeedKmh)
+    public void UpdateIdlePreviewSpeed(double actualSpeedKmh, double? displaySpeedKmh = null)
     {
         CurrentActualSpeedKmh = Math.Max(0.0, actualSpeedKmh);
+        CurrentDisplaySpeedKmh = Math.Max(0.0, displaySpeedKmh ?? actualSpeedKmh);
     }
 
-    public void Tick(double dtSec, double actualSpeedKmh, double upperTolKmh, double lowerTolKmh, double timeTolSec = 1.0)
+    public void Tick(double dtSec, double actualSpeedKmh, double upperTolKmh, double lowerTolKmh, double timeTolSec = 1.0, double? displaySpeedKmh = null)
     {
         double clampedSpeed = Math.Max(0.0, actualSpeedKmh);
+        double displayClamped = Math.Max(0.0, displaySpeedKmh ?? clampedSpeed);
         CurrentActualSpeedKmh = clampedSpeed;
+        CurrentDisplaySpeedKmh = displayClamped;
 
         if (dtSec <= 0.0)
             return;
@@ -737,7 +948,7 @@ public sealed class DrivingAidEngine
 
         if (_lastTrailTimeSec < 0 || newElapsed - _lastTrailTimeSec >= 0.08 || newElapsed >= TotalRouteSec)
         {
-            ActualTrail.Add(new DrivingTrailSample(newElapsed, clampedSpeed, oob));
+            ActualTrail.Add(new DrivingTrailSample(newElapsed, displayClamped, oob));
             _lastTrailTimeSec = newElapsed;
         }
 

@@ -56,6 +56,7 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.MapDataUpdated -= OnMapDataUpdated;
             _vm.LayoutResetRequested -= OnLayoutResetRequested;
             _vm.RideVisualUpdated -= OnRideVisualUpdated;
+            _vm.RideStyleChanged -= OnRideStyleChanged;
             _vm.PropertyChanged -= OnVmPropertyChanged;
         }
 
@@ -67,7 +68,9 @@ public partial class IncaCalibrationWorkspaceView : UserControl
             _vm.MapDataUpdated += OnMapDataUpdated;
             _vm.LayoutResetRequested += OnLayoutResetRequested;
             _vm.RideVisualUpdated += OnRideVisualUpdated;
+            _vm.RideStyleChanged += OnRideStyleChanged;
             _vm.PropertyChanged += OnVmPropertyChanged;
+            HoribaDrivingChart?.ApplyStyle(_vm.RideStyle);
             HoribaDrivingChart?.UpdateFromViewModel(_vm);
             _lastExpandedNavWidth = Math.Clamp(_vm.NavPanelWidth > 0 ? _vm.NavPanelWidth : 165.0, 130.0, 320.0);
             _expandedMonitorHeight = _vm.MonitorPanelExpandedHeight > 0
@@ -1051,6 +1054,21 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         HoribaDrivingChart?.UpdateFromViewModel(_vm);
     }
 
+    private void OnRideStyleChanged()
+    {
+        HoribaDrivingChart?.ApplyStyle(_vm?.RideStyle);
+    }
+
+    private void OnOpenRideStyleDialogClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm == null) return;
+        var dlg = new DrivingAidStyleDialog(_vm)
+        {
+            Owner = Window.GetWindow(sender as DependencyObject ?? this)
+        };
+        dlg.ShowDialog();
+    }
+
     private void OnOpenRouteEditorClick(object sender, RoutedEventArgs e)
     {
         if (_vm == null) return;
@@ -1130,6 +1148,11 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         };
         win.Closed += (_, _) => ReturnRideAssistToMainHost();
         _ridePopOutWindow = win;
+        if (_vm != null)
+        {
+            _vm.IsRidePopOutOpen = true;
+            _vm.UpdateRidePriorityPollTimer();
+        }
         win.Show();
     }
 
@@ -1144,6 +1167,11 @@ public partial class IncaCalibrationWorkspaceView : UserControl
         {
             _ridePopOutWindow.Content = null;
             _ridePopOutWindow = null;
+        }
+        if (_vm != null)
+        {
+            _vm.IsRidePopOutOpen = false;
+            _vm.UpdateRidePriorityPollTimer();
         }
 
         if (!RideAssistHostContainer.Children.Contains(RideAssistContentRoot))

@@ -2020,6 +2020,13 @@
                                                 Command="{Binding ResetRideRouteCommand}"
                                                 Visibility="{Binding IsRideRouteMode, Converter={StaticResource BoolToVis}}"
                                                 Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
+                                        <Button Content="⚙ 設定"
+                                                Click="OnOpenRideStyleDialogClick"
+                                                Padding="6,2" Margin="0,0,4,0" FontSize="10.5"
+                                                FontWeight="SemiBold"
+                                                Background="#F1F5F9"
+                                                BorderBrush="#CBD5E1"
+                                                ToolTip="設定圖表外觀（色彩／線寬）與車速優先輪詢／平滑濾波"/>
                                         <Button x:Name="RidePopOutButton"
                                                 Content="↗ 彈出"
                                                 Click="OnPopOutRideAssistClick"
@@ -2088,7 +2095,7 @@
 
                             <!-- 中央：仿 HORIBA 直向捲動圖表（左全路線縮圖 + 右 23 秒主視窗） -->
                             <Border Grid.Row="0" BorderBrush="#334155" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
-                                <views:HoribaDrivingAidControl x:Name="HoribaDrivingChart"/>
+                                <views:HoribaDrivingAidControl x:Name="HoribaDrivingChart" SnapsToDevicePixels="False" UseLayoutRounding="False"/>
                             </Border>
 
                             <!-- 底部 KPI 數據列（單行 6 欄，放大字體遠距離清晰判讀） -->

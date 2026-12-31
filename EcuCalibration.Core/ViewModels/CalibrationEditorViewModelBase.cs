@@ -672,12 +672,32 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     // 輔助騎乘（HORIBA CRSD-7000 路線輔助模式 + 自由計量模式）
     // =========================================================================
     public DrivingAidEngine RideEngine { get; } = new();
+    public DrivingAidStyleSettings RideStyle { get; } = new();
     public event Action? RideVisualUpdated;
+    public event Action? RideStyleChanged;
 
-    private System.Windows.Threading.DispatcherTimer? _rideTimer;
+    private readonly DrivingSpeedFilter _rideSpeedFilter = new();
+    private bool _isRideRenderingSubscribed;
     private readonly System.Diagnostics.Stopwatch _rideTickSw = new();
     private double _lastRideTickSec;
+    private double _lastRideKpiRefreshSec = -1.0;
+    private DrivingAidRunState _lastRideObservedState = DrivingAidRunState.Idle;
     private double _latestLiveRideSpeedKmh;
+    private double _latestSmoothedRideSpeedKmh;
+    public bool IsRidePopOutOpen { get; set; }
+
+    protected virtual void OnRideStyleChanged() { }
+    protected virtual void OnRideRunStateActiveChanged(bool isActive) { }
+
+    public void NotifyRideStyleChanged()
+    {
+        RideStyle.Normalize();
+        if (RideStyle.SpeedFilterMode == SpeedFilterMode.Off)
+            _rideSpeedFilter.Reset();
+        OnRideStyleChanged();
+        RideStyleChanged?.Invoke();
+        RideVisualUpdated?.Invoke();
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsRideRouteMode))]
@@ -774,44 +794,74 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
 
     protected void StopRideTimer()
     {
-        _rideTimer?.Stop();
+        if (_isRideRenderingSubscribed)
+        {
+            System.Windows.Media.CompositionTarget.Rendering -= OnRideCompositionRendering;
+            _isRideRenderingSubscribed = false;
+        }
         _rideTickSw.Stop();
+        OnRideRunStateActiveChanged(false);
     }
 
     private void EnsureRideTimerStarted()
     {
-        if (_rideTimer == null)
-        {
-            _rideTimer = new System.Windows.Threading.DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(50)
-            };
-            _rideTimer.Tick += OnRideTimerTick;
-        }
         _lastRideTickSec = 0.0;
+        _lastRideKpiRefreshSec = -1.0;
+        _lastRideObservedState = RideEngine.RunState;
         _rideTickSw.Restart();
-        if (!_rideTimer.IsEnabled)
-            _rideTimer.Start();
+        if (!_isRideRenderingSubscribed)
+        {
+            System.Windows.Media.CompositionTarget.Rendering += OnRideCompositionRendering;
+            _isRideRenderingSubscribed = true;
+        }
+        OnRideRunStateActiveChanged(true);
     }
 
     public void UpdateRideLiveSpeed(double speedKmh)
     {
-        _latestLiveRideSpeedKmh = Math.Max(0.0, speedKmh);
+        double raw = Math.Max(0.0, speedKmh);
+        _latestLiveRideSpeedKmh = raw;
+        _latestSmoothedRideSpeedKmh = _rideSpeedFilter.Filter(raw, RideStyle.SpeedFilterMode, RideStyle.SmaWindow, RideStyle.EmaAlpha);
+
         if (!IsRideRunningOrCountdown)
         {
-            RideEngine.UpdateIdlePreviewSpeed(_latestLiveRideSpeedKmh);
+            double disp = RideStyle.SpeedFilterMode != SpeedFilterMode.Off ? _latestSmoothedRideSpeedKmh : raw;
+            double calc = (RideStyle.SpeedFilterMode != SpeedFilterMode.Off && RideStyle.ApplyFilterToStats) ? _latestSmoothedRideSpeedKmh : raw;
+            RideEngine.UpdateIdlePreviewSpeed(calc, disp);
             RefreshRideDisplayMetrics();
         }
     }
 
-    private void OnRideTimerTick(object? sender, EventArgs e)
+    private void OnRideCompositionRendering(object? sender, EventArgs e)
     {
         double nowSec = _rideTickSw.Elapsed.TotalSeconds;
-        double dt = Math.Clamp(nowSec - _lastRideTickSec, 0.0, 0.25);
+        double dt = nowSec - _lastRideTickSec;
+        if (dt <= 0.0005)
+            return;
+
+        dt = Math.Clamp(dt, 0.0, 0.25);
         _lastRideTickSec = nowSec;
 
-        RideEngine.Tick(dt, _latestLiveRideSpeedKmh, RideUpperTolKmh, RideLowerTolKmh, RideTimeTolSec);
-        RefreshRideDisplayMetrics();
+        double calcSpeed = (RideStyle.SpeedFilterMode != SpeedFilterMode.Off && RideStyle.ApplyFilterToStats)
+            ? _latestSmoothedRideSpeedKmh
+            : _latestLiveRideSpeedKmh;
+        double displaySpeed = RideStyle.SpeedFilterMode != SpeedFilterMode.Off
+            ? _latestSmoothedRideSpeedKmh
+            : _latestLiveRideSpeedKmh;
+
+        // 純記憶體 60Hz 推進與捲動，零磁碟 I/O
+        RideEngine.Tick(dt, calcSpeed, RideUpperTolKmh, RideLowerTolKmh, RideTimeTolSec, displaySpeed);
+
+        // KPI 文字更新節流至約 15Hz（狀態切換時立即更新），減少文字排版開銷
+        bool stateChanged = RideEngine.RunState != _lastRideObservedState;
+        if (stateChanged || _lastRideKpiRefreshSec < 0 || (nowSec - _lastRideKpiRefreshSec) >= 0.066)
+        {
+            _lastRideObservedState = RideEngine.RunState;
+            _lastRideKpiRefreshSec = nowSec;
+            RefreshRideDisplayMetrics();
+        }
+
+        // 圖表維持 60Hz 絲滑重繪
         RideVisualUpdated?.Invoke();
 
         if (RideEngine.RunState is DrivingAidRunState.Finished or DrivingAidRunState.Stopped or DrivingAidRunState.Idle)
@@ -843,7 +893,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             _ => "待機"
         };
 
-        RideActualSpeedText = $"{RideEngine.CurrentActualSpeedKmh:F1} km/h";
+        RideActualSpeedText = $"{RideEngine.CurrentDisplaySpeedKmh:F1} km/h";
         RideTargetSpeedText = $"{RideEngine.CurrentTargetSpeedKmh:F1} km/h";
         IsRideOutOfBounds = RideEngine.IsOutOfBounds;
 
@@ -855,7 +905,7 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
         RideTimeSummaryText = $"總共 {RideEngine.TotalRouteSec:F1}s ｜ 經過 {RideEngine.ElapsedSec:F1}s ｜ 剩餘 {RideEngine.RemainingSec:F1}s";
         RideTimeCompactText = $"{RideEngine.TotalRouteSec:F1} / {RideEngine.ElapsedSec:F1} / {RideEngine.RemainingSec:F1} s";
 
-        FreeCurrentSpeedText = $"{RideEngine.CurrentActualSpeedKmh:F2} km/h";
+        FreeCurrentSpeedText = $"{RideEngine.CurrentDisplaySpeedKmh:F2} km/h";
         FreeDistanceText = FormatRideDistance(RideEngine.FreeDistanceMeters);
         var ts = TimeSpan.FromSeconds(Math.Max(0.0, RideEngine.FreeElapsedSec));
         FreeElapsedText = $"{(int)ts.TotalMinutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds / 100}";
@@ -941,6 +991,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             return;
         }
         IsRideDragLocked = true;
+        _rideSpeedFilter.Reset();
+        _latestSmoothedRideSpeedKmh = _latestLiveRideSpeedKmh;
         RideEngine.Start(DrivingAidMode.RouteAssist, RideCountdownSec);
         RefreshRideDisplayMetrics();
         EnsureRideTimerStarted();
@@ -960,6 +1012,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     private void ResetRideRoute()
     {
         StopRideTimer();
+        _rideSpeedFilter.Reset();
+        _latestSmoothedRideSpeedKmh = _latestLiveRideSpeedKmh;
         RideEngine.ResetRoute();
         RefreshRideDisplayMetrics();
         RideVisualUpdated?.Invoke();
@@ -968,6 +1022,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void StartRideFree()
     {
+        _rideSpeedFilter.Reset();
+        _latestSmoothedRideSpeedKmh = _latestLiveRideSpeedKmh;
         RideEngine.Start(DrivingAidMode.FreeMeter, RideCountdownSec);
         RefreshRideDisplayMetrics();
         EnsureRideTimerStarted();
@@ -984,6 +1040,8 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     [RelayCommand]
     private void ResetRideFree()
     {
+        _rideSpeedFilter.Reset();
+        _latestSmoothedRideSpeedKmh = _latestLiveRideSpeedKmh;
         RideEngine.ResetFreeCalculation();
         RefreshRideDisplayMetrics();
         if (RideEngine.RunState == DrivingAidRunState.Idle)
@@ -1745,12 +1803,15 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
     }
     partial void OnIsDaqRecordingChanged(bool value) => DaqRecorder.IsRecording = value;
 
+    protected virtual void OnWorkspaceTabChanged(int newTabIndex) { }
+
     partial void OnSelectedWorkspaceTabIndexChanged(int value)
     {
         if (value == 3 && IsOnlineTargetConnected)
             OnAutoFuelMapsSyncRequested();
         else if (value == 4 && IsOnlineTargetConnected && !_suppressSteadyMapSync)
             OnSteadyMapsSyncRequested();
+        OnWorkspaceTabChanged(value);
     }
 
     partial void OnAutoFuelTargetMapNameChanged(string value)
@@ -2254,7 +2315,26 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             RideDistanceUnitIndex = RideDistanceUnitIndex,
             RideLastRouteFileName = string.IsNullOrWhiteSpace(RideLastRouteFileName) ? null : RideLastRouteFileName,
             RideLastTimeColumnName = string.IsNullOrWhiteSpace(RideLastTimeColumnName) ? null : RideLastTimeColumnName,
-            RideLastSpeedColumnName = string.IsNullOrWhiteSpace(RideLastSpeedColumnName) ? null : RideLastSpeedColumnName
+            RideLastSpeedColumnName = string.IsNullOrWhiteSpace(RideLastSpeedColumnName) ? null : RideLastSpeedColumnName,
+            RidePanelBgColor = RideStyle.PanelBgColor,
+            RideGridColor = RideStyle.GridColor,
+            RideGridWidth = RideStyle.GridWidth,
+            RideTargetColor = RideStyle.TargetColor,
+            RideTargetWidth = RideStyle.TargetWidth,
+            RideToleranceColor = RideStyle.ToleranceColor,
+            RideToleranceWidth = RideStyle.ToleranceWidth,
+            RideTrailInColor = RideStyle.TrailInColor,
+            RideTrailInWidth = RideStyle.TrailInWidth,
+            RideBaselineColor = RideStyle.BaselineColor,
+            RideBaselineWidth = RideStyle.BaselineWidth,
+            RideOverviewFillColor = RideStyle.OverviewFillColor,
+            RideOverviewWindowColor = RideStyle.OverviewWindowColor,
+            RidePriorityPollEnabled = RideStyle.PriorityPollEnabled,
+            RidePriorityPollIntervalMs = RideStyle.PriorityPollIntervalMs,
+            RideSpeedFilterMode = (int)RideStyle.SpeedFilterMode,
+            RideSmaWindow = RideStyle.SmaWindow,
+            RideEmaAlpha = RideStyle.EmaAlpha,
+            RideApplyFilterToStats = RideStyle.ApplyFilterToStats
         };
 
         foreach (var slot in KpiSlots)
@@ -2543,6 +2623,28 @@ public abstract partial class CalibrationEditorViewModelBase : ObservableObject,
             RideDistanceUnitIndex = profile.RideDistanceUnitIndex == 1 ? 1 : 0;
             RideLastTimeColumnName = profile.RideLastTimeColumnName ?? string.Empty;
             RideLastSpeedColumnName = profile.RideLastSpeedColumnName ?? string.Empty;
+            RideStyle.PanelBgColor = profile.RidePanelBgColor ?? DrivingAidStyleSettings.DefaultPanelBgColor;
+            RideStyle.GridColor = profile.RideGridColor ?? DrivingAidStyleSettings.DefaultGridColor;
+            RideStyle.GridWidth = profile.RideGridWidth ?? DrivingAidStyleSettings.DefaultGridWidth;
+            RideStyle.TargetColor = profile.RideTargetColor ?? DrivingAidStyleSettings.DefaultTargetColor;
+            RideStyle.TargetWidth = profile.RideTargetWidth ?? DrivingAidStyleSettings.DefaultTargetWidth;
+            RideStyle.ToleranceColor = profile.RideToleranceColor ?? DrivingAidStyleSettings.DefaultToleranceColor;
+            RideStyle.ToleranceWidth = profile.RideToleranceWidth ?? DrivingAidStyleSettings.DefaultToleranceWidth;
+            RideStyle.TrailInColor = profile.RideTrailInColor ?? DrivingAidStyleSettings.DefaultTrailInColor;
+            RideStyle.TrailInWidth = profile.RideTrailInWidth ?? DrivingAidStyleSettings.DefaultTrailInWidth;
+            RideStyle.BaselineColor = profile.RideBaselineColor ?? DrivingAidStyleSettings.DefaultBaselineColor;
+            RideStyle.BaselineWidth = profile.RideBaselineWidth ?? DrivingAidStyleSettings.DefaultBaselineWidth;
+            RideStyle.OverviewFillColor = profile.RideOverviewFillColor ?? DrivingAidStyleSettings.DefaultOverviewFillColor;
+            RideStyle.OverviewWindowColor = profile.RideOverviewWindowColor ?? DrivingAidStyleSettings.DefaultOverviewWindowColor;
+            RideStyle.PriorityPollEnabled = profile.RidePriorityPollEnabled ?? false;
+            RideStyle.PriorityPollIntervalMs = profile.RidePriorityPollIntervalMs ?? 0;
+            RideStyle.SpeedFilterMode = profile.RideSpeedFilterMode.HasValue && Enum.IsDefined(typeof(SpeedFilterMode), profile.RideSpeedFilterMode.Value)
+                ? (SpeedFilterMode)profile.RideSpeedFilterMode.Value
+                : SpeedFilterMode.Off;
+            RideStyle.SmaWindow = profile.RideSmaWindow ?? 4;
+            RideStyle.EmaAlpha = profile.RideEmaAlpha ?? 0.50;
+            RideStyle.ApplyFilterToStats = profile.RideApplyFilterToStats ?? false;
+            NotifyRideStyleChanged();
             if (!string.IsNullOrWhiteSpace(profile.RideLastRouteFileName))
                 TryAutoLoadRouteFile(profile.RideLastRouteFileName, warnIfMissing: true);
             if (profile.SamplingConditions != null && profile.SamplingConditions.Count > 0)

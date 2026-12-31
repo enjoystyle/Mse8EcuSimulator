@@ -1545,9 +1545,97 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
         }
     }
 
+    private DispatcherTimer? _ridePriorityPollTimer;
+    private bool _isRidePriorityPollInFlight;
+
+    protected override void OnRideStyleChanged() => UpdateRidePriorityPollTimer();
+    protected override void OnRideRunStateActiveChanged(bool isActive) => UpdateRidePriorityPollTimer();
+    protected override void OnWorkspaceTabChanged(int newTabIndex) => UpdateRidePriorityPollTimer();
+
+    public void UpdateRidePriorityPollTimer()
+    {
+        bool activeContext = SelectedWorkspaceTabIndex == 6 || IsRidePopOutOpen;
+        bool shouldRun = IsIncaConnected &&
+                         _incaTarget.IsMonitoring &&
+                         activeContext &&
+                         IsRideRunningOrCountdown &&
+                         RideStyle.PriorityPollEnabled &&
+                         RideStyle.PriorityPollIntervalMs >= 20 &&
+                         !string.IsNullOrWhiteSpace(RideSpeedChannel);
+
+        if (!shouldRun)
+        {
+            _ridePriorityPollTimer?.Stop();
+            return;
+        }
+
+        if (_ridePriorityPollTimer == null)
+        {
+            _ridePriorityPollTimer = new DispatcherTimer(DispatcherPriority.Send);
+            _ridePriorityPollTimer.Tick += OnRidePriorityPollTick;
+        }
+
+        var desired = TimeSpan.FromMilliseconds(RideStyle.PriorityPollIntervalMs);
+        if (_ridePriorityPollTimer.Interval != desired)
+            _ridePriorityPollTimer.Interval = desired;
+
+        if (!_ridePriorityPollTimer.IsEnabled)
+            _ridePriorityPollTimer.Start();
+    }
+
+    private async void OnRidePriorityPollTick(object? sender, EventArgs e)
+    {
+        if (_isRidePriorityPollInFlight)
+            return;
+
+        bool activeContext = SelectedWorkspaceTabIndex == 6 || IsRidePopOutOpen;
+        if (!IsIncaConnected ||
+            !_incaTarget.IsMonitoring ||
+            !activeContext ||
+            !IsRideRunningOrCountdown ||
+            !RideStyle.PriorityPollEnabled ||
+            RideStyle.PriorityPollIntervalMs < 20)
+        {
+            _ridePriorityPollTimer?.Stop();
+            return;
+        }
+
+        string ch = RideSpeedChannel?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(ch))
+        {
+            _ridePriorityPollTimer?.Stop();
+            return;
+        }
+
+        _isRidePriorityPollInFlight = true;
+        try
+        {
+            var res = await _incaTarget.RunOnStaAsync(() =>
+            {
+                if (!_incaTarget.IsConnected || !_incaTarget.IsMonitoring || !_incaTarget.IsMeasuring)
+                    return (Ok: false, Val: 0.0);
+                if (_incaTarget.TryReadMeasure(ch, out double val, out _))
+                    return (Ok: true, Val: val);
+                return (Ok: false, Val: 0.0);
+            });
+
+            if (res.Ok)
+                UpdateRideLiveSpeed(res.Val);
+        }
+        catch
+        {
+            // 單次優先讀取失敗不影響主輪詢與心跳
+        }
+        finally
+        {
+            _isRidePriorityPollInFlight = false;
+        }
+    }
+
     [RelayCommand]
     private void DisconnectInca()
     {
+        _ridePriorityPollTimer?.Stop();
         _incaPollTimer.Stop();
         _incaTarget.Disconnect();
         ResetUiToOfflineState("已安全中斷 ETAS INCA 連線（INCA 端量測維持原狀）", showClosedBadge: false);
@@ -1556,6 +1644,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
     private void ResetUiToOfflineState(string statusMessage, bool showClosedBadge)
     {
         EcuVariableChineseDictionary.SetCurrentProjectContext(null);
+        _ridePriorityPollTimer?.Stop();
         _incaHeartbeatTimer.Stop();
         _incaPollTimer.Stop();
         _incaTarget.IsMonitoring = false;
@@ -2727,6 +2816,7 @@ public sealed partial class WorkstationViewModel : CalibrationEditorViewModelBas
 
     public override void Dispose()
     {
+        _ridePriorityPollTimer?.Stop();
         StopRideTimer();
         _incaPollTimer.Stop();
         _incaTarget.Dispose();
